@@ -24,7 +24,8 @@
   }
   const S = loadSettings();
 
-  let game = null, gen = 0, paused = false, panic = false, hiddenPause = false;
+  let src = null, game = null;                       // 진행 소스(H.LocalSource)와 그 엔진 상태
+  let paused = false, panic = false, hiddenPause = false;  // 일시정지 사유 3가지 → 합쳐서 소스에 전달
   let adv = null, memoOpen = S.uiMode === 'guide', memoInfo = null;
   let view = 'sheet';
   const logs = [];
@@ -33,12 +34,12 @@
 
   const human = () => game.players.find((p) => p.isHuman);
   const fmt = (x) => Math.round(x).toLocaleString();
-  const myTurn = () => game && !game.handOver && !game.runoutPending && game.toAct === human().id;
+  const myTurn = () => !!(src && src.isMyTurn());
   const code = (c) => RANKS[c >> 2] + 'shdc'[c & 3];          // 예: As, Td — 품목 코드처럼 보이게
   const STAGE = { preflop: '1차 검토', flop: '2차 검토', turn: '3차 검토', river: '최종 검토', showdown: '마감' };
   const ACT = { fold: '반려', check: '보류', call: '승인', bet: '증액', raise: '증액', allin: '전액' };
 
-  function schedule(fn, ms) { const g = gen; setTimeout(() => { if (g === gen && !paused && !panic && !hiddenPause) fn(); }, ms); }
+  const syncPause = () => src.setPaused(paused || panic || hiddenPause);
   function log(text, cls) { logs.push({ text, cls }); if (logs.length > 800) logs.shift(); if (view === 'log') renderBody(); }
 
   /* ───── 게임 진행 ───── */
@@ -50,43 +51,28 @@
       const pc = S.players[i] || { name: NAMES[i], stack: 10000 };
       players.push({ name: pc.name, stack: Math.max(1, +pc.stack || 10000), isHuman: i === hs, profile: pc.profile || 'gto' });
     }
-    game = new H.Game({ players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode, levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat });
-    game.on(onEvent);
-    startNext();
+    src = new H.LocalSource({
+      game: { players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode, levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat },
+      botDelay: +S.botDelay, botIters: 400, runoutDelay: 700,
+      autoNext: !!S.autoNext, nextDelay: +S.nextDelay, resumeDelay: +S.nextDelay,
+      autoRebuyHuman: true,   // 업무 모드는 칩이 바닥나면 자동 리바이
+    });
+    game = src.game;
+    src.on(onEvent);
+    src.start();
   }
-  function startNext() {
-    gen++;
+  function startNext() { src.next(); }
+  function onHandOver() {
     const me = human();
-    if (me.needsRebuy) game.rebuy(me.id);
-    if (!game.startHand()) { render(); return; }
-    adv = null; memoInfo = null;
-    step();
-  }
-  function step() {
+    if (me.inHand && countedHand !== game.handNo) { countedHand = game.handNo; stats.hands++; stats.net += me.net; }
     render();
-    if (game.handOver) {
-      const me = human();
-      if (me.inHand && countedHand !== game.handNo) { countedHand = game.handNo; stats.hands++; stats.net += me.net; }
-      render();
-      if (S.autoNext && !game.gameOver) schedule(startNext, +S.nextDelay);
-      return;
-    }
-    if (paused || panic) return;
-    if (game.runoutPending) { schedule(() => { game.dealNextStreet(); step(); }, 700); return; }
-    const p = game.players[game.toAct];
-    if (p.isHuman) {
-      adv = St.advise(game, p, { iters: +S.eqIters || 600 });
-      memoInfo = memoOpen ? H.Guide.analyze(game, p, { iters: +S.eqIters || 600, advice: adv }) : null;
-      const L = adv.L;
-      $('wAmt').value = Math.max(L.minTo, Math.min(L.maxTo, memoOpen ? adv.raiseTo : (game.street === 'preflop' ? (game.currentBet <= game.bb ? 2.5 * game.bb : game.currentBet * 3) : Math.round(game.pot() * 0.66))));
-      render();
-      return;
-    }
-    schedule(() => { const d = St.decide(game, p, { iters: 400 }); act(p, d.type, d.amount); }, +S.botDelay);
   }
-  function act(p, type, amount) {
-    try { game.act(p.id, type, amount); } catch (e) { $('wStatus').textContent = '오류: ' + e.message; return; }
-    step();
+  function onTurn(p) {
+    adv = St.advise(game, p, { iters: +S.eqIters || 600 });
+    memoInfo = memoOpen ? H.Guide.analyze(game, p, { iters: +S.eqIters || 600, advice: adv }) : null;
+    const L = adv.L;
+    $('wAmt').value = Math.max(L.minTo, Math.min(L.maxTo, memoOpen ? adv.raiseTo : (game.street === 'preflop' ? (game.currentBet <= game.bb ? 2.5 * game.bb : game.currentBet * 3) : Math.round(game.pot() * 0.66))));
+    render();
   }
   function humanAct(type, amount) {
     if (!myTurn() || paused || panic) return;
@@ -100,11 +86,18 @@
       if (fq >= 0.1) stats.preMatch++;
       else log(`  검토: 기준표와 상이 (${Rg.handClass(me.cards[0], me.cards[1])} @ ${me.posLabel})`, 'n');
     }
-    act(me, type, amount);
+    src.act(type, amount);
   }
 
   function onEvent(ev, g) {
     switch (ev.type) {
+      // 진행 소스 이벤트
+      case 'newHand': adv = null; memoInfo = null; break;
+      case 'render': render(); break;
+      case 'turn': onTurn(ev.player); break;
+      case 'handOver': onHandOver(); break;
+      case 'actError': $('wStatus').textContent = '오류: ' + ev.error.message; break;
+      // 엔진 이벤트 → 로그
       case 'handStart': log(`#${g.handNo} 건 접수 — 기준 ${g.players[g.button].name}`, 'h'); break;
       case 'action': {
         const r = ev.rec;
@@ -284,8 +277,9 @@
     $('real').classList.toggle('hidden', panic);
     $('decoy').classList.toggle('hidden', !panic);
     $('wTabs').firstElementChild.textContent = panic ? '4분기 실적' : '현황';
+    syncPause();
     if (panic) $('wStatus').textContent = '준비';
-    else step();
+    else render();
   }
 
   /* ───── 바인딩 ───── */
@@ -294,7 +288,7 @@
   $('wRaise').onclick = () => humanAct('raise', +$('wAmt').value);
   $('wAllin').onclick = () => humanAct('allin');
   $('wNext').onclick = () => { if (game.handOver) startNext(); };
-  $('wPause').onclick = () => { paused = !paused; if (!paused) step(); else render(); };
+  $('wPause').onclick = () => { paused = !paused; syncPause(); render(); };
   $('wMemo').onclick = () => { memoOpen = !memoOpen; memoInfo = null; render(); };
   $('wPresets').onclick = (e) => { if (e.target.dataset.v) $('wAmt').value = e.target.dataset.v; };
   $('wAmt').onkeydown = (e) => { if (e.key === 'Enter') humanAct('raise', +e.target.value); };
@@ -321,7 +315,7 @@
   // 다른 창으로 전환하면 봇 진행 멈춤
   document.addEventListener('visibilitychange', () => {
     hiddenPause = document.hidden;
-    if (!hiddenPause && !panic && !paused) step();
+    syncPause();
   });
 
   buildDecoy();

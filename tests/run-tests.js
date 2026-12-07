@@ -1,6 +1,6 @@
 // node tests/run-tests.js
 const path = require('path');
-const files = ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy', 'guide'];
+const files = ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy', 'guide', 'source-local'];
 for (const f of files) require(path.join(__dirname, '..', 'js', f + '.js'));
 const H = globalThis.Holdem;
 const { parseCard } = H.Cards;
@@ -160,5 +160,73 @@ console.log('▶ 가이드');
   }
 }
 
-console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
-process.exit(fail ? 1 : 0);
+/* ───────── 진행 소스 (LocalSource): 비동기 ───────── */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mkPlayers = (n) => Array.from({ length: n }, (_, i) => ({ name: i ? 'B' + i : '나', stack: 10000, isHuman: i === 0, profile: 'gto' }));
+const fast = { botDelay: 0, runoutDelay: 0, nextDelay: 0, resumeDelay: 0, botIters: 40 };
+
+async function sourceTests() {
+  console.log('▶ 진행 소스');
+  {
+    // 사람 1 + 봇 5, 자동 진행 60핸드: 칩 보존, 오류 없음, 사람 차례마다 turn 이벤트
+    const src = new H.LocalSource(Object.assign({ game: { players: mkPlayers(6), sb: 50, bb: 100 }, autoNext: true }, fast));
+    let hands = new Set(), errors = 0, turns = 0, chipErr = 0, newHands = 0;
+    src.on((ev, g) => {
+      if (ev.type === 'newHand') newHands++;
+      if (ev.type === 'actError') errors++;
+      if (ev.type === 'turn') {
+        turns++;
+        ok(src.isMyTurn() && ev.player.isHuman, 'turn 이벤트는 사람 차례에만');
+        const d = H.Strategy.decide(g, ev.player, { iters: 40 });
+        setTimeout(() => src.act(d.type, d.amount), 0);
+      }
+      if (ev.type === 'handOver' && !hands.has(g.handNo)) {
+        hands.add(g.handNo);
+        const inv = g.players.reduce((s, p) => s + p.invested, 0), st = g.players.reduce((s, p) => s + p.stack, 0);
+        if (inv !== st) chipErr++;
+        if (hands.size >= 60) src.stop();
+      }
+    });
+    src.start();
+    for (let i = 0; i < 400 && hands.size < 60; i++) await sleep(25);
+    src.stop();
+    ok(hands.size >= 60, `자동 진행 60핸드 (${hands.size})`);
+    ok(newHands === hands.size, `newHand 이벤트 수 = 핸드 수 (${newHands}/${hands.size})`);
+    ok(errors === 0 && chipErr === 0, `오류 ${errors}, 칩 불일치 ${chipErr}`);
+    ok(turns > 0, '사람 차례 발생');
+    console.log(`   ${hands.size}핸드 · 사람 차례 ${turns}회`);
+  }
+  {
+    // 시간 초과: UI가 처리하지 않으면 소스가 체크/폴드
+    const players = [{ name: '나', stack: 10000, isHuman: true }, { name: 'B', stack: 10000 }];
+    const src = new H.LocalSource(Object.assign({ game: { players, sb: 50, bb: 100, buttonSeat: 0 }, actionTimer: 1 }, fast));
+    let timeout = null, ticks = 0;
+    src.on((ev) => { if (ev.type === 'timeout') timeout = ev.action; if (ev.type === 'tick') ticks++; });
+    src.start(); // HU 버튼=사람=SB → 프리플랍 먼저 행동, 콜할 금액 있음 → 폴드
+    ok(src.isMyTurn() && src.timer && src.timer.total === 1, '타이머 시작');
+    await sleep(1300);
+    ok(timeout === 'fold' && ticks >= 1, `시간 초과 → 폴드 (${timeout})`);
+    ok(src.game.handOver && src.game.players[0].folded, '자동 폴드 적용');
+    src.stop();
+  }
+  {
+    // 일시정지: 봇 진행이 멈추고, 해제하면 이어감
+    const players = [{ name: '나', stack: 10000, isHuman: true }, { name: 'B', stack: 10000 }, { name: 'C', stack: 10000 }];
+    const src = new H.LocalSource(Object.assign({ game: { players, sb: 50, bb: 100, buttonSeat: 2 } }, fast, { botDelay: 30 }));
+    src.start(); // BTN=C, SB=나, BB=B → 3인 프리플랍은 버튼(C, 봇) 먼저
+    src.setPaused(true);
+    const before = src.game.actions.length;
+    await sleep(100);
+    ok(src.game.actions.length === before && src.game.toAct === 2, '일시정지 중 봇 진행 없음');
+    ok(src.act('fold') === false, '일시정지 중 사람 액션 거부');
+    src.setPaused(false);
+    await sleep(100);
+    ok(src.game.actions.length > before, '해제 후 진행 재개');
+    src.stop();
+  }
+}
+
+sourceTests().then(() => {
+  console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
+  process.exit(fail ? 1 : 0);
+}, (e) => { console.error(e); process.exit(1); });

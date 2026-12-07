@@ -35,12 +35,10 @@
   let S = loadSettings();
 
   /* ───────── 상태 ───────── */
-  let game = null;
-  let gen = 0;
-  let paused = false;
+  let src = null;   // 게임 진행 소스 (H.LocalSource) — 진행·봇·타이머·일시정지
+  let game = null;  // src.game (읽기 전용으로 사용)
   let humanAdvice = null, guideInfo = null, hintRevealed = false;
   let raiseVal = 0;
-  let timerInt = null, timerLeft = 0;
   let stats = null;
   let handLogs = {};
   let recentReads = [];
@@ -58,11 +56,6 @@
     return !!(game && me && !game.handOver && !game.runoutPending && game.toAct === me.id);
   };
 
-  function schedule(fn, ms) {
-    const g = gen;
-    setTimeout(() => { if (g === gen && !paused) fn(); }, ms);
-  }
-
   /* ───────── 카드 HTML ───────── */
   function cardHTML(c, extra) {
     if (c == null) return `<div class="card slot"></div>`;
@@ -78,10 +71,8 @@
 
   /* ───────── 게임 시작 ───────── */
   function newGame() {
-    gen++;
-    paused = false;
+    if (src) src.stop();
     $('btnPause').textContent = '일시정지';
-    clearTimer();
     const n = S.numPlayers;
     if (S.humanSeat >= n) S.humanSeat = 0;
     const players = [];
@@ -89,11 +80,16 @@
       const pc = S.players[i];
       players.push({ name: pc.name || BOT_NAMES[i] || '봇' + i, stack: Math.max(1, +pc.stack || 10000), isHuman: i === S.humanSeat, profile: pc.profile || 'gto' });
     }
-    game = new H.Game({
-      players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode,
-      levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat,
+    src = new H.LocalSource({
+      game: {
+        players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode,
+        levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat,
+      },
+      botDelay: +S.botDelay, botIters: Math.min(+S.eqIters || 500, 500), runoutDelay: 1000,
+      autoNext: !!S.autoNext, nextDelay: +S.nextDelay, resumeDelay: 600, actionTimer: +S.actionTimer,
     });
-    game.on(onEvent);
+    game = src.game;
+    src.on(onEvent);
     stats = { hands: 0, netBB: 0, net: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, sawFlop: 0, wtsd: 0, wsd: 0, pre: 0, preMatch: 0, post: 0, postMatch: 0, mistakes: [] };
     handLogs = {};
     recentReads = [];
@@ -101,41 +97,20 @@
     $('log').innerHTML = '';
     logLine(0, 'log-hand', `새 게임 — ${n}인 · ${S.mode === 'cash' ? '캐시' : '토너먼트'} · 블라인드 ${S.sb}/${S.bb}${+S.ante ? ' · 앤티 ' + S.ante : ''}`);
     document.body.classList.toggle('four', !!S.fourColor);
-    startNext();
+    $('banner').classList.add('hidden');
+    src.start();
   }
 
   function startNext() {
-    gen++;
-    clearTimer();
     $('banner').classList.add('hidden');
+    src.next();
+  }
+
+  // 새 핸드 시작 시 핸드별 UI 상태 초기화
+  function onNewHand() {
     const me = human();
-    if (me && me.needsRebuy) { render(); return; }
-    if (!game.startHand()) { render(); return; }
     humanAdvice = null; guideInfo = null; hintRevealed = false; recentReads = [];
     curHandFlags = { inHand: me && me.inHand };
-    step();
-  }
-
-  function step() {
-    clearTimer();
-    render();
-    if (!game || game.handOver) { if (game && game.handOver) onHandOver(); return; }
-    if (paused) return;
-    if (game.runoutPending) { schedule(() => { game.dealNextStreet(); step(); }, 1000); return; }
-    const p = game.players[game.toAct];
-    if (p.isHuman) { beginHumanTurn(p); return; }
-    const g = gen;
-    schedule(() => {
-      if (g !== gen) return;
-      const d = St.decide(game, p, { iters: Math.min(+S.eqIters || 500, 500) });
-      doAct(p, d.type, d.amount);
-    }, +S.botDelay);
-  }
-
-  function doAct(p, type, amount) {
-    try { game.act(p.id, type, amount); }
-    catch (e) { console.error(e); $('statusText').textContent = '⚠ ' + e.message; return; }
-    step();
   }
 
   /* ───────── 사람 차례 ───────── */
@@ -153,25 +128,15 @@
     else raiseVal = game.currentBet === 0 ? Math.round(game.pot() * 0.66) : game.currentBet * 3;
     raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal || L.minTo));
     render();
-    if (+S.actionTimer > 0) {
-      timerLeft = +S.actionTimer;
-      timerInt = setInterval(() => {
-        timerLeft--;
-        renderStatus();
-        if (timerLeft <= 0) { clearTimer(); humanAction(game.legal(p).toCall > 0 ? 'fold' : 'check'); }
-      }, 1000);
-    }
   }
-  function clearTimer() { if (timerInt) clearInterval(timerInt); timerInt = null; }
 
   function humanAction(type, amount) {
-    if (!isMyTurn() || paused) return;
-    clearTimer();
+    if (!isMyTurn() || src.paused) return;
     const p = human();
     const L = game.legal(p);
     if (type === 'raise' && amount >= L.maxTo) type = 'allin';
     if (humanAdvice) gradeAction(p, humanAdvice, type, L);
-    doAct(p, type, amount);
+    src.act(type, amount);
   }
 
   // 내 액션이 가이드(차트)와 맞는지 평가
@@ -216,7 +181,6 @@
 
   /* ───────── 핸드 종료 ───────── */
   function onHandOver() {
-    clearTimer();
     const me = human();
     if (oppCountedHand !== game.handNo) {
       oppCountedHand = game.handNo;
@@ -249,9 +213,6 @@
     render();
     renderHistory();
     renderStats();
-    if (game.gameOver) return;
-    if (me && me.needsRebuy) return;
-    if (S.autoNext) schedule(startNext, +S.nextDelay);
   }
 
   /* ───────── 이벤트 → 로그 ───────── */
@@ -271,6 +232,15 @@
   function onEvent(ev, g) {
     const hn = g.handNo;
     switch (ev.type) {
+      // 진행 소스 이벤트
+      case 'newHand': onNewHand(); break;
+      case 'render': render(); break;
+      case 'turn': beginHumanTurn(ev.player); break;
+      case 'handOver': onHandOver(); break;
+      case 'tick': renderStatus(); break;
+      case 'timeout': humanAction(ev.action); break;
+      case 'actError': console.error(ev.error); $('statusText').textContent = '⚠ ' + ev.error.message; break;
+      // 엔진 이벤트 → 로그
       case 'handStart': {
         const me = human();
         logLine(hn, 'log-hand', `핸드 #${hn} · 버튼 ${g.players[g.button].name} · ${fmt(g.sb)}/${fmt(g.bb)}${g.ante ? ' 앤티 ' + fmt(g.ante) : ''}`);
@@ -391,7 +361,7 @@
       }
       const thinking = !game.handOver && game.toAct === p.id && !p.isHuman && !game.runoutPending ? '<div class="thinking">생각 중…</div>' : '';
       const hn = p.shown && p.handName ? `<div class="hand-name">${esc(p.handName)}</div>` : '';
-      const timer = p.isHuman && timerInt ? `<div class="timer-bar" style="width:${(timerLeft / S.actionTimer) * 100}%"></div>` : '';
+      const timer = p.isHuman && src.timer ? `<div class="timer-bar" style="width:${(src.timer.left / src.timer.total) * 100}%"></div>` : '';
       html += `<div class="${cls.join(' ')}" style="left:${x}%;top:${y}%">
         <div class="hole">${cards}</div>
         <div class="plate">${tag}
@@ -465,7 +435,7 @@
 
   function renderActionBar() {
     const me = human();
-    const mine = isMyTurn() && !paused;
+    const mine = isMyTurn() && !src.paused;
     const over = game.handOver || !game.handNo;
     $('controls').classList.toggle('hidden', over);
     $('nextRow').classList.toggle('hidden', !over);
@@ -511,11 +481,11 @@
     if (!game || !game.handNo) s = '';
     else if (game.gameOver) s = '<b>게임 종료</b> — 설정에서 새 게임을 시작하세요';
     else if (game.handOver) s = me && me.needsRebuy ? '<b>칩을 모두 잃었습니다.</b> 리바이하거나 관전할 수 있습니다' : '핸드 종료 — 다음 핸드를 시작하세요';
-    else if (paused) s = '<b>일시정지</b>';
+    else if (src.paused) s = '<b>일시정지</b>';
     else if (game.runoutPending) s = '올인 — 보드 오픈 중…';
     else if (isMyTurn()) {
       const L = game.legal(me);
-      s = `<b>내 차례</b> · ${L.toCall ? `콜 ${fmt(L.toCall)}` : '체크 가능'} · 팟 ${fmt(game.pot())} · 내 스택 ${fmt(me.stack)}${timerInt ? ` · ⏱ ${timerLeft}초` : ''}`;
+      s = `<b>내 차례</b> · ${L.toCall ? `콜 ${fmt(L.toCall)}` : '체크 가능'} · 팟 ${fmt(game.pot())} · 내 스택 ${fmt(me.stack)}${src.timer ? ` · ⏱ ${src.timer.left}초` : ''}`;
     } else {
       const p = game.players[game.toAct];
       s = p ? `${esc(p.name)}(${p.posLabel}) 생각 중…` : '';
@@ -770,18 +740,16 @@
     $('btnAllin').onclick = () => humanAction('allin');
     $('btnHint').onclick = revealHint;
     $('btnNext').onclick = startNext;
-    $('btnRebuy').onclick = () => { game.rebuy(human().id); startNext(); };
-    $('btnSpectate').onclick = () => { game.sitOut(human().id); startNext(); };
+    $('btnRebuy').onclick = () => { $('banner').classList.add('hidden'); src.rebuy(); };
+    $('btnSpectate').onclick = () => { $('banner').classList.add('hidden'); src.sitOut(); };
     $('raiseSlider').oninput = (e) => { raiseVal = +e.target.value; renderActionBar(); };
     $('raiseInput').onchange = (e) => { raiseVal = +e.target.value; renderActionBar(); };
     $('raiseInput').onkeydown = (e) => { if (e.key === 'Enter') { raiseVal = +e.target.value; humanAction('raise', raiseVal); } };
     $('presets').onclick = (e) => { const v = e.target.dataset && e.target.dataset.v; if (v) { raiseVal = +v; renderActionBar(); } };
     $('tabs').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
     $('btnPause').onclick = () => {
-      paused = !paused;
-      $('btnPause').textContent = paused ? '계속' : '일시정지';
-      if (!paused) { if (game.handOver) { render(); if (S.autoNext) schedule(startNext, 600); } else step(); }
-      else render();
+      $('btnPause').textContent = src.paused ? '일시정지' : '계속';
+      src.setPaused(!src.paused);
     };
     for (const b of [$('modePractice'), $('modeGuide')]) b.onclick = () => {
       S.uiMode = b.dataset.mode; saveSettings();
