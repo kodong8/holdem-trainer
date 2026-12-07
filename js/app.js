@@ -5,7 +5,7 @@
   const { RANKS, SUITS, SUIT_SYMBOL } = H.Cards;
   const St = H.Strategy, Rg = H.Ranges, Ev = H.Evaluator;
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const STORE = 'holdemTrainer.settings.v1';
   const BOT_NAMES = ['나', '민준', '서연', '도윤', '지우', '하준', '서윤', '시우', '하은', '지호'];
 
@@ -35,19 +35,21 @@
   let S = loadSettings();
 
   /* ───────── 상태 ───────── */
-  let game = null;
-  let gen = 0;
-  let paused = false;
+  let src = null;   // 게임 진행 소스 (H.LocalSource / H.RemoteSource) — 진행·봇·타이머·일시정지
+  let game = null;  // src.game (읽기 전용으로 사용)
+  let multi = false; // 사람과 같이 하는 중 (RemoteSource)
   let humanAdvice = null, guideInfo = null, hintRevealed = false;
   let raiseVal = 0;
-  let timerInt = null, timerLeft = 0;
   let stats = null;
   let handLogs = {};
   let recentReads = [];
   let curHandFlags = null;
   let oppStats = {}, oppCountedHand = 0;
 
-  const human = () => game && game.players.find((p) => p.isHuman);
+  // "나" = 소스가 알려주는 내 좌석 (멀티에서는 사람이 여럿이라 isHuman 으로 판단하면 안 됨)
+  const human = () => (src ? src.me() : null);
+  const isMe = (p) => { const me = human(); return !!me && p.id === me.id; };
+  const showBots = () => !!S.showBotCards && !multi;   // 멀티에서는 봇 카드 공개 불가
   const fmt = (x) => {
     if (x == null) return '';
     if (S.unitBB && game) { const v = x / game.bb; return (Math.round(v * 10) / 10).toLocaleString() + 'BB'; }
@@ -57,11 +59,6 @@
     const me = human();
     return !!(game && me && !game.handOver && !game.runoutPending && game.toAct === me.id);
   };
-
-  function schedule(fn, ms) {
-    const g = gen;
-    setTimeout(() => { if (g === gen && !paused) fn(); }, ms);
-  }
 
   /* ───────── 카드 HTML ───────── */
   function cardHTML(c, extra) {
@@ -77,11 +74,26 @@
   const cardsText = (cs) => cs.map((c) => (RANKS[c >> 2] === 'T' ? '10' : RANKS[c >> 2]) + SUIT_SYMBOL[SUITS[c & 3]]).join(' ');
 
   /* ───────── 게임 시작 ───────── */
-  function newGame() {
-    gen++;
-    paused = false;
+  // 소스 연결: 세션 통계·로그를 초기화하고 이벤트를 받기 시작
+  function attachSource(s, opts = {}) {
+    if (src) src.stop();
+    src = s;
+    game = src.game;
+    multi = !!opts.multi;
+    document.body.classList.toggle('multi', multi);
+    src.on(onEvent);
+    stats = { hands: 0, netBB: 0, net: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, sawFlop: 0, wtsd: 0, wsd: 0, pre: 0, preMatch: 0, post: 0, postMatch: 0, mistakes: [] };
+    handLogs = {};
+    recentReads = [];
+    oppStats = {}; oppCountedHand = 0;
+    humanAdvice = null; guideInfo = null; hintRevealed = false; curHandFlags = null;
+    $('log').innerHTML = '';
     $('btnPause').textContent = '일시정지';
-    clearTimer();
+    document.body.classList.toggle('four', !!S.fourColor);
+    $('banner').classList.add('hidden');
+  }
+
+  function newGame() {
     const n = S.numPlayers;
     if (S.humanSeat >= n) S.humanSeat = 0;
     const players = [];
@@ -89,53 +101,29 @@
       const pc = S.players[i];
       players.push({ name: pc.name || BOT_NAMES[i] || '봇' + i, stack: Math.max(1, +pc.stack || 10000), isHuman: i === S.humanSeat, profile: pc.profile || 'gto' });
     }
-    game = new H.Game({
-      players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode,
-      levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat,
+    const local = new H.LocalSource({
+      game: {
+        players, sb: +S.sb, bb: +S.bb, ante: +S.ante, bbAnte: !!S.bbAnte, mode: S.mode,
+        levelHands: +S.levelHands || 10, autoRebuy: !!S.autoRebuy, buttonSeat: +S.buttonSeat,
+      },
+      botDelay: +S.botDelay, botIters: Math.min(+S.eqIters || 500, 500), runoutDelay: 1000,
+      autoNext: !!S.autoNext, nextDelay: +S.nextDelay, resumeDelay: 600, actionTimer: +S.actionTimer,
     });
-    game.on(onEvent);
-    stats = { hands: 0, netBB: 0, net: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, sawFlop: 0, wtsd: 0, wsd: 0, pre: 0, preMatch: 0, post: 0, postMatch: 0, mistakes: [] };
-    handLogs = {};
-    recentReads = [];
-    oppStats = {}; oppCountedHand = 0;
-    $('log').innerHTML = '';
+    attachSource(local, { multi: false });
     logLine(0, 'log-hand', `새 게임 — ${n}인 · ${S.mode === 'cash' ? '캐시' : '토너먼트'} · 블라인드 ${S.sb}/${S.bb}${+S.ante ? ' · 앤티 ' + S.ante : ''}`);
-    document.body.classList.toggle('four', !!S.fourColor);
-    startNext();
+    src.start();
   }
 
   function startNext() {
-    gen++;
-    clearTimer();
     $('banner').classList.add('hidden');
+    src.next();
+  }
+
+  // 새 핸드 시작 시 핸드별 UI 상태 초기화
+  function onNewHand() {
     const me = human();
-    if (me && me.needsRebuy) { render(); return; }
-    if (!game.startHand()) { render(); return; }
     humanAdvice = null; guideInfo = null; hintRevealed = false; recentReads = [];
     curHandFlags = { inHand: me && me.inHand };
-    step();
-  }
-
-  function step() {
-    clearTimer();
-    render();
-    if (!game || game.handOver) { if (game && game.handOver) onHandOver(); return; }
-    if (paused) return;
-    if (game.runoutPending) { schedule(() => { game.dealNextStreet(); step(); }, 1000); return; }
-    const p = game.players[game.toAct];
-    if (p.isHuman) { beginHumanTurn(p); return; }
-    const g = gen;
-    schedule(() => {
-      if (g !== gen) return;
-      const d = St.decide(game, p, { iters: Math.min(+S.eqIters || 500, 500) });
-      doAct(p, d.type, d.amount);
-    }, +S.botDelay);
-  }
-
-  function doAct(p, type, amount) {
-    try { game.act(p.id, type, amount); }
-    catch (e) { console.error(e); $('statusText').textContent = '⚠ ' + e.message; return; }
-    step();
   }
 
   /* ───────── 사람 차례 ───────── */
@@ -153,25 +141,15 @@
     else raiseVal = game.currentBet === 0 ? Math.round(game.pot() * 0.66) : game.currentBet * 3;
     raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal || L.minTo));
     render();
-    if (+S.actionTimer > 0) {
-      timerLeft = +S.actionTimer;
-      timerInt = setInterval(() => {
-        timerLeft--;
-        renderStatus();
-        if (timerLeft <= 0) { clearTimer(); humanAction(game.legal(p).toCall > 0 ? 'fold' : 'check'); }
-      }, 1000);
-    }
   }
-  function clearTimer() { if (timerInt) clearInterval(timerInt); timerInt = null; }
 
   function humanAction(type, amount) {
-    if (!isMyTurn() || paused) return;
-    clearTimer();
+    if (!isMyTurn() || src.paused) return;
     const p = human();
     const L = game.legal(p);
     if (type === 'raise' && amount >= L.maxTo) type = 'allin';
-    if (humanAdvice) gradeAction(p, humanAdvice, type, L);
-    doAct(p, type, amount);
+    const cm = humanAdvice ? gradeAction(p, humanAdvice, type, L) : undefined;
+    src.act(type, amount, { cm });
   }
 
   // 내 액션이 가이드(차트)와 맞는지 평가
@@ -201,6 +179,7 @@
       }
     }
     if (stats.mistakes.length > 30) stats.mistakes.pop();
+    return fq >= 0.1;   // 차트(가이드) 일치 여부 — 멀티에서는 서버 통계로 전송
   }
 
   function recText(adv, L) {
@@ -216,7 +195,6 @@
 
   /* ───────── 핸드 종료 ───────── */
   function onHandOver() {
-    clearTimer();
     const me = human();
     if (oppCountedHand !== game.handNo) {
       oppCountedHand = game.handNo;
@@ -231,7 +209,7 @@
         for (const a of acts) if (a.street !== 'preflop') { if (a.isRaise) o.aggr++; else if (a.type === 'call') o.pass++; }
       }
     }
-    if (curHandFlags && curHandFlags.inHand && !curHandFlags.counted) {
+    if (me && curHandFlags && curHandFlags.inHand && !curHandFlags.counted) {
       curHandFlags.counted = true;
       const acts = game.actions.filter((a) => a.pid === me.id);
       const pre = acts.filter((a) => a.street === 'preflop' && a.type !== 'post');
@@ -249,9 +227,6 @@
     render();
     renderHistory();
     renderStats();
-    if (game.gameOver) return;
-    if (me && me.needsRebuy) return;
-    if (S.autoNext) schedule(startNext, +S.nextDelay);
   }
 
   /* ───────── 이벤트 → 로그 ───────── */
@@ -271,6 +246,16 @@
   function onEvent(ev, g) {
     const hn = g.handNo;
     switch (ev.type) {
+      // 진행 소스 이벤트
+      case 'newHand': onNewHand(); break;
+      case 'render': render(); break;
+      case 'turn': beginHumanTurn(ev.player); break;
+      case 'handOver': onHandOver(); break;
+      case 'tick': renderStatus(); break;
+      case 'timeout': humanAction(ev.action); break;
+      case 'actError': console.error(ev.error); $('statusText').textContent = '⚠ ' + ev.error.message; break;
+      case 'seat': if (seatText(ev)) logLine(hn, 'log-note', seatText(ev)); break;
+      // 엔진 이벤트 → 로그
       case 'handStart': {
         const me = human();
         logLine(hn, 'log-hand', `핸드 #${hn} · 버튼 ${g.players[g.button].name} · ${fmt(g.sb)}/${fmt(g.bb)}${g.ante ? ' 앤티 ' + fmt(g.ante) : ''}`);
@@ -280,8 +265,8 @@
       case 'action': {
         const p = ev.player, rec = ev.rec;
         if (rec.type === 'post' && rec.blind === 'ANTE' && !g.cfg.bbAnte) break;
-        logLine(hn, p.isHuman ? 'log-me' : '', `${p.name}(${p.posLabel}) ${actionText(rec)}`);
-        if (!p.isHuman && rec.type !== 'post' && rec.type !== 'fold') {
+        logLine(hn, isMe(p) ? 'log-me' : '', `${p.name}(${p.posLabel}) ${actionText(rec)}`);
+        if (!isMe(p) && rec.type !== 'post' && rec.type !== 'fold') {
           const read = readOf(g, p, rec);
           if (read) {
             recentReads.unshift({ who: `${p.name}(${p.posLabel})`, act: actionText(rec), read });
@@ -309,6 +294,16 @@
       case 'rebuy': logLine(hn, 'log-note', `${ev.player.name} 리바이 +${fmt(ev.amount)}`); break;
       case 'gameOver': logLine(hn, 'log-win', `🏁 게임 종료 — 우승: ${ev.winner.name}`); break;
     }
+  }
+
+  // 멀티: 좌석 변화(입장·자리 비움·봇 대체 등)를 로그 한 줄로
+  function seatText(ev) {
+    const who = ev.nickname || `${ev.seat + 1}번 좌석`;
+    return {
+      sat: `${who} 착석`, left: `${who} 자리에서 일어남`, away: `${who} 연결 끊김 (자리 비움)`, leaving: `${who} 나가는 중`,
+      replaced: `${ev.seat + 1}번 좌석: 봇이 대신 플레이`, returning: `${who} 다시 접속 (다음 핸드부터 복귀)`, returned: `${who} 복귀`,
+      takeover: `${who} ${ev.seat + 1}번 좌석 넘겨받기 대기`, tookOver: `${who} ${ev.seat + 1}번 좌석에 합류`,
+    }[ev.change] || '';
   }
 
   // 봇 액션을 초보자용 한 줄 해설로
@@ -346,7 +341,7 @@
 
   function renderTop() {
     const lvl = game.cfg.mode === 'tournament' ? ` · 레벨 <b>${game.level + 1}</b> (다음 상승까지 ${game.cfg.levelHands - ((game.handNo - 1) % game.cfg.levelHands)}핸드)` : '';
-    $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
+    if (!game.handNo) { $('topInfo').innerHTML = ''; } else $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
     $('modePractice').classList.toggle('on', S.uiMode === 'practice');
     $('modeGuide').classList.toggle('on', S.uiMode === 'guide');
   }
@@ -372,30 +367,34 @@
       const cos = Math.cos(ang), sin = Math.sin(ang);
       const x = 50 + 43 * cos, y = 50 + 39 * sin;
       const cls = ['seat'];
-      if (p.isHuman) cls.push('me');
+      if (isMe(p)) cls.push('me');
       if (p.out) cls.push('out');
       else if (p.inHand && p.folded) cls.push('folded');
       if (!game.handOver && game.toAct === p.id && !game.runoutPending) cls.push('active');
       if (winners.has(p.id)) cls.push('winner');
       let cards = '';
-      if (p.inHand && p.cards.length) {
-        const faceUp = p.isHuman || p.shown || (S.showBotCards && !p.folded) || (S.showBotCards && game.handOver);
-        if (p.folded && !p.isHuman && !S.showBotCards) cards = '';
-        else cards = p.cards.map((c) => (faceUp ? cardHTML(c, showdown ? (hl.has(c) ? 'hl' : (p.shown ? 'dim' : '')) : '') : cardHTML('back'))).join('');
+      const nCards = p.cards.length || p.nCards || 0;   // 원격: 남의 카드는 장 수만 옴
+      if (p.inHand && nCards) {
+        const faceUp = p.cards.length && (isMe(p) || p.shown || (showBots() && !p.folded) || (showBots() && game.handOver));
+        if (p.folded && !isMe(p) && !showBots()) cards = '';
+        else if (faceUp) cards = p.cards.map((c) => cardHTML(c, showdown ? (hl.has(c) ? 'hl' : (p.shown ? 'dim' : '')) : '')).join('');
+        else cards = cardHTML('back').repeat(nCards);
       }
       let tag = '';
       if (p.lastAction && p.inHand) {
         const la = p.lastAction;
         const t = { fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', allin: '올인' }[la.type] || '';
-        tag = `<div class="tag ${la.type}">${t}${la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : ''}</div>`;
+        tag = `<div class="tag ${esc(la.type)}">${t}${la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : ''}</div>`;
       }
-      const thinking = !game.handOver && game.toAct === p.id && !p.isHuman && !game.runoutPending ? '<div class="thinking">생각 중…</div>' : '';
+      const thinking = !game.handOver && game.toAct === p.id && !isMe(p) && !game.runoutPending ? '<div class="thinking">생각 중…</div>' : '';
       const hn = p.shown && p.handName ? `<div class="hand-name">${esc(p.handName)}</div>` : '';
-      const timer = p.isHuman && timerInt ? `<div class="timer-bar" style="width:${(timerLeft / S.actionTimer) * 100}%"></div>` : '';
+      const timer = src.timer && src.timer.seat === p.id ? `<div class="timer-bar" style="width:${(src.timer.left / src.timer.total) * 100}%"></div>` : '';
+      const si = multi && src.seatInfo ? src.seatInfo(p.id) : null;
+      const badge = si && si.away ? '<span class="away-tag">자리 비움</span>' : p.isHuman && !isMe(p) && multi ? '<span class="human-tag">사람</span>' : '';
       html += `<div class="${cls.join(' ')}" style="left:${x}%;top:${y}%">
         <div class="hole">${cards}</div>
         <div class="plate">${tag}
-          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${p.posLabel}</span>` : ''}${!p.isHuman ? `<span class="prof prof-${p.profile}" title="${esc((St.PROFILES[p.profile] || St.PROFILES.gto).desc)}">${(St.PROFILES[p.profile] || St.PROFILES.gto).short}</span>` : ''}</div>
+          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${esc(p.posLabel)}</span>` : ''}${!p.isHuman ? `<span class="prof prof-${esc(p.profile)}" title="${esc((St.PROFILES[p.profile] || St.PROFILES.gto).desc)}">${(St.PROFILES[p.profile] || St.PROFILES.gto).short}</span>` : ''}${badge}</div>
           <div class="stack">${p.out ? (p.place ? p.place + '위' : 'OUT') : fmt(p.stack)}${game.handOver && p.inHand && p.net ? ` <span class="${p.net > 0 ? 'pos-net' : 'neg-net'}">${p.net > 0 ? '+' : ''}${fmt(p.net)}</span>` : ''}</div>
           ${hn}${thinking}${timer}
         </div></div>`;
@@ -425,7 +424,7 @@
       const pots = H.Game.computePots(game.players);
       if (pots.length > 1) potHtml += `<span class="side-pots">${pots.map((pp, i) => (i ? `사이드${i} ` : '메인 ') + fmt(pp.amount)).join(' · ')}</span>`;
     }
-    if (game.handOver) potHtml = `팟 ${fmt(game.result.pots.reduce((s, p) => s + p.amount, 0))}`;
+    if (game.handOver && game.result) potHtml = `팟 ${fmt(game.result.pots.reduce((s, p) => s + p.amount, 0))}`;
     $('pot').innerHTML = potHtml;
 
     // 배너
@@ -465,13 +464,14 @@
 
   function renderActionBar() {
     const me = human();
-    const mine = isMyTurn() && !paused;
+    const mine = isMyTurn() && !src.paused;
     const over = game.handOver || !game.handNo;
+    const canNext = !multi || (src.isHost() && src.state && src.state.room.status === 'playing');
     $('controls').classList.toggle('hidden', over);
     $('nextRow').classList.toggle('hidden', !over);
     if (over) {
       const needRebuy = me && me.needsRebuy;
-      $('btnNext').classList.toggle('hidden', !!needRebuy || game.gameOver);
+      $('btnNext').classList.toggle('hidden', !!needRebuy || game.gameOver || !canNext);
       $('btnRebuy').classList.toggle('hidden', !needRebuy);
       $('btnSpectate').classList.toggle('hidden', !needRebuy);
       $('btnRebuy').textContent = me ? `리바이 (+${fmt(me.buyIn)})` : '리바이';
@@ -509,17 +509,19 @@
     const me = human();
     let s = '';
     if (!game || !game.handNo) s = '';
-    else if (game.gameOver) s = '<b>게임 종료</b> — 설정에서 새 게임을 시작하세요';
-    else if (game.handOver) s = me && me.needsRebuy ? '<b>칩을 모두 잃었습니다.</b> 리바이하거나 관전할 수 있습니다' : '핸드 종료 — 다음 핸드를 시작하세요';
-    else if (paused) s = '<b>일시정지</b>';
+    else if (game.gameOver) s = multi ? '<b>게임 종료</b> — 대기실에서 방장이 새 게임을 시작할 수 있습니다' : '<b>게임 종료</b> — 설정에서 새 게임을 시작하세요';
+    else if (multi && src.paused && game.handOver) s = { host: '<b>방장이 일시정지했습니다</b>', empty: '<b>일시정지</b> — 플레이할 사람이 없습니다', restored: '<b>서버가 재시작되었습니다</b> — 좌석에 앉은 사람이 돌아오면 이어서 진행합니다' }[src.state.room.pauseReason] || '<b>일시정지</b>';
+    else if (game.handOver) s = me && me.needsRebuy ? '<b>칩을 모두 잃었습니다.</b> 리바이하거나 관전할 수 있습니다' : multi ? (src.state.room.config.autoNext ? '핸드 종료 — 곧 다음 핸드가 시작됩니다' : src.isHost() ? '핸드 종료 — 다음 핸드를 시작하세요' : '핸드 종료 — 방장이 다음 핸드를 시작합니다') : '핸드 종료 — 다음 핸드를 시작하세요';
+    else if (src.paused) s = '<b>일시정지</b>';
     else if (game.runoutPending) s = '올인 — 보드 오픈 중…';
     else if (isMyTurn()) {
       const L = game.legal(me);
-      s = `<b>내 차례</b> · ${L.toCall ? `콜 ${fmt(L.toCall)}` : '체크 가능'} · 팟 ${fmt(game.pot())} · 내 스택 ${fmt(me.stack)}${timerInt ? ` · ⏱ ${timerLeft}초` : ''}`;
+      s = `<b>내 차례</b> · ${L.toCall ? `콜 ${fmt(L.toCall)}` : '체크 가능'} · 팟 ${fmt(game.pot())} · 내 스택 ${fmt(me.stack)}${src.timer && src.timer.seat === me.id ? ` · ⏱ ${src.timer.left}초` : ''}`;
     } else {
       const p = game.players[game.toAct];
-      s = p ? `${esc(p.name)}(${p.posLabel}) 생각 중…` : '';
+      s = p ? `${esc(p.name)}(${p.posLabel}) 생각 중…${src.timer && src.timer.seat === p.id ? ` ⏱ ${src.timer.left}초` : ''}` : '';
       if (me && me.inHand && me.folded) s += ' · 이번 핸드는 폴드했습니다';
+      else if (multi && !me) s += ' · 관전 중';
     }
     $('statusText').innerHTML = s;
   }
@@ -627,12 +629,12 @@
     if (me) html += card('현재 스택', fmt(me.stack), `리바이 ${me.rebuys}회`);
     html += '</div>';
     // 상대 HUD
-    const bots = game.players.filter((p) => !p.isHuman);
+    const bots = game.players.filter((p) => !isMe(p));
     html += `<h4 style="margin:14px 0 2px">상대 통계 (HUD)</h4><div class="muted small">VPIP=참여율 · PFR=프리플랍 레이즈율 · AF=포스트플랍 벳·레이즈/콜 비율</div>
       <table class="opp-table"><tr><th>이름</th><th>핸드</th><th>VPIP</th><th>PFR</th><th>AF</th></tr>${bots.map((p) => {
         const o = oppStats[p.id] || { hands: 0, vpip: 0, pfr: 0, aggr: 0, pass: 0 };
         const pr = St.PROFILES[p.profile] || St.PROFILES.gto;
-        return `<tr><td>${esc(p.name)} <span class="prof prof-${pr.id}">${pr.short}</span></td><td>${o.hands}</td><td>${pc(o.vpip, o.hands)}</td><td>${pc(o.pfr, o.hands)}</td><td>${o.pass ? (o.aggr / o.pass).toFixed(1) : o.aggr ? '∞' : '-'}</td></tr>`;
+        return `<tr><td>${esc(p.name)} ${p.isHuman ? '<span class="human-tag">사람</span>' : `<span class="prof prof-${pr.id}">${pr.short}</span>`}</td><td>${o.hands}</td><td>${pc(o.vpip, o.hands)}</td><td>${pc(o.pfr, o.hands)}</td><td>${o.pass ? (o.aggr / o.pass).toFixed(1) : o.aggr ? '∞' : '-'}</td></tr>`;
       }).join('')}</table>
       <div class="muted small">참고 기준(시뮬레이션 6인): GTO 20/15 · 보수 12/8 · 공격 31/25 · 콜링 36/11 · 랜덤 31/22</div>`;
     if (s.mistakes.length) {
@@ -644,7 +646,7 @@
 
   function showTab(name) {
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-    for (const t of ['guide', 'log', 'history', 'stats']) $('tab-' + t).classList.toggle('hidden', t !== name);
+    document.querySelectorAll('.tab-body').forEach((el) => el.classList.toggle('hidden', el.id !== 'tab-' + name));
     if (name === 'log') $('tab-log').scrollTop = $('tab-log').scrollHeight;
   }
 
@@ -765,23 +767,23 @@
   /* ───────── 이벤트 바인딩 ───────── */
   function bind() {
     $('btnFold').onclick = () => humanAction('fold');
-    $('btnCall').onclick = () => { const L = game.legal(human()); humanAction(L.toCall > 0 ? 'call' : 'check'); };
+    $('btnCall').onclick = () => { if (!isMyTurn()) return; const L = game.legal(human()); humanAction(L.toCall > 0 ? 'call' : 'check'); };
     $('btnRaise').onclick = () => humanAction('raise', raiseVal);
     $('btnAllin').onclick = () => humanAction('allin');
     $('btnHint').onclick = revealHint;
     $('btnNext').onclick = startNext;
-    $('btnRebuy').onclick = () => { game.rebuy(human().id); startNext(); };
-    $('btnSpectate').onclick = () => { game.sitOut(human().id); startNext(); };
+    $('btnRebuy').onclick = () => { $('banner').classList.add('hidden'); src.rebuy(); };   // 멀티: 서버에 리바이 요청
+    $('btnSpectate').onclick = () => { $('banner').classList.add('hidden'); src.sitOut(); };
     $('raiseSlider').oninput = (e) => { raiseVal = +e.target.value; renderActionBar(); };
     $('raiseInput').onchange = (e) => { raiseVal = +e.target.value; renderActionBar(); };
     $('raiseInput').onkeydown = (e) => { if (e.key === 'Enter') { raiseVal = +e.target.value; humanAction('raise', raiseVal); } };
     $('presets').onclick = (e) => { const v = e.target.dataset && e.target.dataset.v; if (v) { raiseVal = +v; renderActionBar(); } };
     $('tabs').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
     $('btnPause').onclick = () => {
-      paused = !paused;
-      $('btnPause').textContent = paused ? '계속' : '일시정지';
-      if (!paused) { if (game.handOver) { render(); if (S.autoNext) schedule(startNext, 600); } else step(); }
-      else render();
+      if (multi && !src.isHost()) return;
+      const pausing = multi ? !(src.paused || (src.state && src.state.room.pauseRequested)) : !src.paused;
+      src.setPaused(pausing);
+      if (!multi) $('btnPause').textContent = src.paused ? '계속' : '일시정지';
     };
     for (const b of [$('modePractice'), $('modeGuide')]) b.onclick = () => {
       S.uiMode = b.dataset.mode; saveSettings();
@@ -815,7 +817,12 @@
       for (const k of ['bbAnte', 'autoRebuy', 'autoNext', 'showBotCards', 'unitBB', 'fourColor']) f[k].checked = !!draft[k];
       drawSeatRows();
     };
-    $('btnApply').onclick = () => { if (applySettings()) { $('settingsDlg').close(); newGame(); } };
+    $('btnApply').onclick = () => {
+      if (!applySettings()) return;
+      $('settingsDlg').close();
+      if (multi) { document.body.classList.toggle('four', !!S.fourColor); render(); }   // 멀티: 화면 설정만 적용
+      else newGame();
+    };
     $('btnRanges').onclick = () => {
       const me = human();
       openRange(me && me.posKey != null && me.posKey !== 'BB' ? Rg.rfiKey(me.posKey) : 'RFI:3');
@@ -838,10 +845,13 @@
   }
 
   /* ───────── 시작 ───────── */
+  H.App = { attachSource, newGame, render, renderStats, showTab, logLine, isMulti: () => multi, settings: () => S };
   buildRangeSelect();
   bind();
   document.body.classList.toggle('four', !!S.fourColor);
-  newGame();
+  // ?room=… 또는 ?multi=1 이면 멀티(js/multi.js)가 소스를 연결한다
+  const qs = new URLSearchParams(location.search);
+  if (!qs.has('room') && !qs.has('multi')) newGame();
   // 핸드 순위표는 첫 가이드 표시 전에 미리 계산
   setTimeout(() => H.Guide.computeHandRank(), 50);
 })();

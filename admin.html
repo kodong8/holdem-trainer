@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex" />
+  <title>관리자 · 홀덤 트레이너</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/multi.css" />
+</head>
+<body class="admin-page">
+  <header class="topbar">
+    <div class="brand">♠ 관리자</div>
+    <nav class="admin-nav" id="adminNav">
+      <button data-view="dash" class="on">대시보드</button>
+      <button data-view="pending">가입 승인 <span class="badge hidden" id="pendingBadge"></span></button>
+      <button data-view="users">회원 관리</button>
+      <button data-view="rooms">방 관리</button>
+      <button data-view="audit">보안 로그</button>
+      <button data-view="account">내 계정</button>
+    </nav>
+    <span class="spacer"></span>
+    <span class="muted small" id="adminWho"></span>
+    <a href="index.html" class="btn-link">게임으로</a>
+    <button id="adminLogout">로그아웃</button>
+  </header>
+  <main class="admin-main" id="adminMain"></main>
+  <dialog id="tempDlg">
+    <h2>임시 비밀번호</h2>
+    <p class="muted small">이 창을 닫으면 다시 볼 수 없습니다. 본인에게 안전하게 전달하세요. 다음 로그인 때 비밀번호 변경이 강제됩니다.</p>
+    <p class="temp-pw" id="tempPw"></p>
+    <div class="dlg-actions"><button id="tempCopy">복사</button><span class="spacer"></span><button id="tempClose" class="primary">닫기</button></div>
+  </dialog>
+  <script src="js/net.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>
