@@ -72,3 +72,16 @@ input { font: inherit; border: 1px solid #c8c8c8; border-radius: 2px; padding: 2
 .logbox div { border-bottom: 1px solid #f0f0f0; padding: 1px 0; }
 .logbox .h { color: #217a4a; font-weight: 600; margin-top: 6px; }
 .logbox .n { color: #888; padding-left: 14px; }
+
+/* 좁은 화면 */
+@media (max-width: 768px) {
+  html, body { height: auto; }
+  body { display: block; overflow: auto; }
+  .menubar { gap: 10px; overflow-x: auto; white-space: nowrap; }
+  .ribbon { flex-wrap: wrap; }
+  .grp { padding: 2px 6px; }
+  .sheet-wrap { flex-direction: column; }
+  .sheet-scroll { max-height: 60vh; }
+  .memo { width: auto; border-left: 0; border-top: 1px solid #ddd; }
+  .sheet-tabs { padding-left: 8px; }
+}
