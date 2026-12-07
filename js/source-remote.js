@@ -56,7 +56,8 @@
     }
 
     on(fn) { this.listeners.push(fn); }
-    emit(ev) { for (const fn of this.listeners) fn(ev, this.game); }
+    // 한 화면 처리기의 오류가 다른 처리기(로비·대기실 등)를 막지 않도록 분리
+    emit(ev) { for (const fn of this.listeners) { try { fn(ev, this.game); } catch (e) { console.error(e); } } }
     send(msg) { return this.transport ? this.transport.send(msg) : false; }
 
     /* ───── 상태 조회 ───── */

@@ -28,6 +28,7 @@ body.multi .game-only { display: none !important; }
 .form-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .form-grid label.chk { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
 .form-grid input, .form-grid select { width: 100%; }
+.form-grid input[type=checkbox] { width: auto; }
 .form-grid .pair { display: flex; gap: 6px; }
 .form-grid > button, .form-grid > .form-row, .form-grid > table, .form-grid > p { grid-column: 1 / -1; }
 .form-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
@@ -80,3 +81,37 @@ body.auth-page { overflow: auto; align-items: center; justify-content: center; }
   .room-overlay { inset: 50px 4px 4px; padding: 10px; }
   .play-switch a { padding: 4px 8px; font-size: 12px; }
 }
+
+/* 관리자 화면 */
+body.admin-page { overflow: auto; }
+.admin-nav { display: flex; gap: 4px; flex-wrap: wrap; }
+.admin-nav button { background: transparent; border-color: transparent; }
+.admin-nav button.on { background: var(--panel2); border-color: var(--accent); }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--raise); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.admin-main { padding: 16px; max-width: 1200px; width: 100%; margin: 0 auto; }
+.admin-main h2 { margin: 0 0 12px; font-size: 18px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 18px; }
+.cards .scard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.cards .scard .v { font-size: 24px; font-weight: 700; }
+.cards .scard .l { color: var(--muted); font-size: 12px; }
+.cards .scard.warn .v { color: var(--gold); }
+.cards .scard.bad .v { color: var(--raise); }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.admin-table th, .admin-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.admin-table th { color: var(--muted); font-weight: 400; font-size: 12px; background: var(--panel2); }
+.admin-table td.acts { white-space: nowrap; text-align: right; }
+.admin-table td.acts button { padding: 3px 9px; font-size: 12px; margin-left: 4px; }
+.admin-table tr:last-child td { border-bottom: 0; }
+.admin-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.st { font-size: 11px; border-radius: 4px; padding: 1px 6px; }
+.st-pending { background: #5a4a1a; color: var(--gold); }
+.st-active { background: #1f3d2b; color: #9be3b4; }
+.st-rejected, .st-banned { background: #4a1f1f; color: #ffb3ad; }
+.dot-on { color: var(--call); }
+button.danger { border-color: #7a2a26; color: #ffb3ad; }
+.temp-pw { font: 600 20px/1.4 ui-monospace, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; text-align: center; letter-spacing: .05em; user-select: all; }
+#tempDlg { max-width: 420px; }
+.empty { color: var(--muted); padding: 20px; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.admin-link { color: var(--gold) !important; }
+.admin-table a { color: var(--accent); text-decoration: none; }
+.admin-table a:hover { text-decoration: underline; }

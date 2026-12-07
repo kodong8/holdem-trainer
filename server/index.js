@@ -15,6 +15,7 @@
  *   GET  /api/auth/me                                      → {user, csrf}
  *   POST /api/auth/password {current, next}                (CSRF) → 새 세션 쿠키
  *   GET  /api/me/stats                                     → 내 누적 통계
+ *   /api/admin/*                                           관리자 API (server/admin-api.js)
  *   GET  /auth/check[?role=admin]                          → 204 / 401 / 403  (Caddy forward_auth 전용)
  *   GET  /healthz                                          → 200
  */
@@ -26,6 +27,7 @@ const { openDb } = require('./db');
 const { Auth, publicUser } = require('./auth');
 const { Store } = require('./store');
 const { Hub } = require('./hub');
+const { createAdminApi } = require('./admin-api');
 const { RateLimiter, LIMITS, MAX_WS_PER_IP, MAX_WS_PER_USER } = require('./ratelimit');
 const { MAX_MSG_BYTES } = require('./protocol');
 
@@ -96,7 +98,17 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
   const auth = new Auth(db, { log });
   const store = new Store(db);
   const hub = new Hub({ store, auth, log, roomDeps });
+  const adminApi = createAdminApi({ auth, hub, db });
   const limiter = new RateLimiter();
+  // 요청 제한 발동을 보안 로그에 남김 (같은 IP·종류는 10분에 한 번만 — 공격 중 로그 폭주 방지)
+  const rlLogged = new Map();
+  const limited = (kind, ip) => {
+    const key = kind + ':' + ip, t = Date.now();
+    if ((rlLogged.get(key) || 0) > t - 600_000) return;
+    rlLogged.set(key, t);
+    if (rlLogged.size > 5000) rlLogged.clear();
+    auth.audit('rate_limited', { ip, detail: { kind } });
+  };
   const COOKIE = cfg.cookieSecure ? '__Host-hs' : 'hs';
   const wsPerIp = new Map();
 
@@ -116,7 +128,7 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
 
   async function handleApi(req, res, url) {
     const ip = clientIp(req);
-    if (!limiter.hit('api:' + ip, ...LIMITS.apiPerIp)) return sendJSON(res, 429, { error: 'rate_limited' });
+    if (!limiter.hit('api:' + ip, ...LIMITS.apiPerIp)) { limited('api', ip); return sendJSON(res, 429, { error: 'rate_limited' }); }
     const route = req.method + ' ' + url.pathname;
     if (route === 'GET /api/auth/me') {
       const s = getSession(req);
@@ -128,6 +140,12 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
       if (!s) return sendJSON(res, 401, { error: 'unauthenticated' });
       return sendJSON(res, 200, store.userStats(s.user.id));
     }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/admin/')) {
+      const s = getSession(req);
+      if (!s) return sendJSON(res, 401, { error: 'unauthenticated' });
+      const r = await adminApi.handle('GET', url.pathname, url, s, null, ip);
+      return sendJSON(res, r.status, r.body);
+    }
     if (req.method !== 'POST') return sendJSON(res, 404, { error: 'not_found' });
     // 상태를 바꾸는 요청: 허용된 Origin + JSON 본문만 (교차 출처 폼 전송 차단)
     if (!originOk(req)) return sendJSON(res, 403, { error: 'bad_origin' });
@@ -137,12 +155,12 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
     const ua = req.headers['user-agent'];
 
     if (route === 'POST /api/auth/signup') {
-      if (!limiter.hit('signup:' + ip, ...LIMITS.signupPerIp)) return sendJSON(res, 429, { error: 'rate_limited' });
+      if (!limiter.hit('signup:' + ip, ...LIMITS.signupPerIp)) { limited('signup', ip); return sendJSON(res, 429, { error: 'rate_limited' }); }
       const r = await auth.signup(body, ip);
       return r.error ? sendJSON(res, r.error === 'taken' ? 409 : 400, { error: r.error }) : sendJSON(res, 201, { user: r.user });
     }
     if (route === 'POST /api/auth/login') {
-      if (!limiter.hit('login:' + ip, ...LIMITS.loginPerIp)) return sendJSON(res, 429, { error: 'rate_limited' });
+      if (!limiter.hit('login:' + ip, ...LIMITS.loginPerIp)) { limited('login', ip); return sendJSON(res, 429, { error: 'rate_limited' }); }
       const r = await auth.login(body, ip, ua);
       if (r.error) return sendJSON(res, r.error === 'locked' ? 423 : r.error.startsWith('account_') ? 403 : 401, { error: r.error, retryAt: r.retryAt });
       return sendJSON(res, 200, { user: r.user, csrf: r.csrf }, { 'Set-Cookie': sessionCookie(r.token, r.expiresAt) });
@@ -161,6 +179,10 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
       if (r.error) return sendJSON(res, r.error === 'invalid_credentials' ? 401 : 400, { error: r.error });
       return sendJSON(res, 200, { ok: true, csrf: r.csrf }, { 'Set-Cookie': sessionCookie(r.token, r.expiresAt) });
     }
+    if (url.pathname.startsWith('/api/admin/')) {
+      const r = await adminApi.handle('POST', url.pathname, url, s, body, ip);
+      return sendJSON(res, r.status, r.body);
+    }
     return sendJSON(res, 404, { error: 'not_found' });
   }
 
@@ -176,7 +198,17 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
     if (url.pathname.startsWith('/api/')) {
       return handleApi(req, res, url).catch((e) => { log('API 오류', e.stack || e.message); if (!res.headersSent) sendJSON(res, 500, { error: 'server_error' }); });
     }
-    if (cfg.serveStatic && req.method === 'GET') return serveStatic(req, res, decodeURIComponent(url.pathname));
+    if (cfg.serveStatic && req.method === 'GET') {
+      let p = decodeURIComponent(url.pathname);
+      // 관리자 화면 파일은 관리자에게만 (운영에서는 Caddy forward_auth ?role=admin 이 같은 일을 함)
+      if (p === '/admin' || p === '/admin/') p = '/admin.html';
+      if (p === '/admin.html' || p === '/js/admin.js') {
+        const s = getSession(req);
+        if (!s) { res.writeHead(302, { Location: '/login.html?next=' + encodeURIComponent('/admin.html') }); return res.end(); }
+        if (s.user.role !== 'admin') return sendJSON(res, 404, { error: 'not_found' });
+      }
+      return serveStatic(req, res, p);
+    }
     return sendJSON(res, 404, { error: 'not_found' });
   });
 
@@ -189,7 +221,7 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
     if (url.pathname !== '/ws') return reject(404, 'Not Found');
     const ip = clientIp(req);
     if (!originOk(req)) return reject(403, 'Forbidden');
-    if (!limiter.hit('wsconn:' + ip, ...LIMITS.wsConnectPerIp)) return reject(429, 'Too Many Requests');
+    if (!limiter.hit('wsconn:' + ip, ...LIMITS.wsConnectPerIp)) { limited('ws', ip); return reject(429, 'Too Many Requests'); }
     if ((wsPerIp.get(ip) || 0) >= MAX_WS_PER_IP) return reject(429, 'Too Many Requests');
     const token = parseCookies(req.headers.cookie)[COOKIE];
     const s = auth.validateSession(token);

@@ -15,6 +15,14 @@
 
   $('playSolo').classList.toggle('on', !wantMulti);
   $('playMulti').classList.toggle('on', wantMulti);
+
+  // 관리자로 로그인했을 때만 관리자 페이지 링크 표시 (서버도 관리자 파일·API를 관리자에게만 줌)
+  Net.Api.me().then((r) => {
+    if (!r.ok || r.data.user.role !== 'admin' || $('adminLink')) return;
+    const a = document.createElement('a');
+    a.id = 'adminLink'; a.href = 'admin.html'; a.className = 'btn-link admin-link'; a.textContent = '관리자';
+    document.querySelector('.top-actions').prepend(a);
+  });
   if (!wantMulti) return;
 
   let src = null, user = null;
@@ -77,6 +85,7 @@
       case 'roomClosed': toast(ev.reason === 'idle' ? '아무도 없어서 방이 닫혔습니다' : '방이 닫혔습니다', 'bad'); setRoomUrl(null); break;
       case 'roomLeft': setRoomUrl(null); break;
       case 'conn': renderBar(); break;
+      case 'handOver': if (!$('tab-room').classList.contains('hidden')) setTimeout(loadStats, 300); break;   // 저장 후 다시 읽기
     }
   }
 

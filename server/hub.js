@@ -60,6 +60,15 @@ class Hub {
   }
 
   connCount(userId) { const s = this.userConns.get(userId); return s ? s.size : 0; }
+  onlineCount() { return this.userConns.size; }
+
+  /* 관리자 차단: 모든 방에서 직접 나간 것으로 처리 (캐시 → 다음 핸드부터 봇, 토너먼트 → 탈락) */
+  removeUserFromRooms(uid) {
+    for (const r of this.rooms.values()) {
+      if (r.status === 'closed' || !(r.members.has(uid) || r.holdsSeat(uid))) continue;
+      for (const c of r.leave(uid)) { c.roomId = null; c.send({ t: 'room.left', roomId: r.id }); }
+    }
+  }
 
   /* 세션 폐기(로그아웃·차단·비밀번호 변경) → 그 사용자의 연결을 모두 끊음 */
   revokeUser(userId) {

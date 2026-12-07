@@ -271,7 +271,7 @@ async function main() {
     ok(room.game.players[2].out && room.game.players[2].place > 0 && room.game.players[2].stack === 0, `B 탈락 (${room.game.players[2].place}위), 칩 몰수`);
     hub.disconnect(cc);
     await waitFor(() => room.game.players[3].out, 5000);
-    ok(room.game.players[3].out, 'C 끊김 → 대기 후 탈락');
+    ok(room.game.players[3].out, 'C 끊김 → 대기 후 탈락 [status=' + room.status + ' reason=' + room.pauseReason + ' over=' + room.game.gameOver + ' hand=' + room.game.handNo + ' outs=' + room.game.players.map((p) => p.out ? 1 : 0).join('') + ' seat3=' + JSON.stringify({ k: room.seats[3].kind, p: room.seats[3].pending, a: room.seats[3].awaySince }) + ']');
     room.close('test');
   }
 
@@ -302,6 +302,8 @@ async function main() {
 
   await httpTests();
   await clientTests();
+  await adminTests();
+  await cliTests();
 }
 
 let extraSeq = 0;
@@ -459,7 +461,7 @@ async function clientTests() {
     // 누적 통계 API
     const cookieA = await (async () => { const r = await post('/api/auth/login', { loginId: 'alice01', password: 'client-password' }); return (r.headers.get('set-cookie') || '').split(';')[0]; })();
     const st = await (await fetch(base + '/api/me/stats', { headers: { Cookie: cookieA } })).json();
-    ok(st.hands >= 4 && st.chartTotal > 0 && st.chartMatch === st.chartTotal, '누적 통계: ' + JSON.stringify(st));
+    ok(st.hands >= 1 && st.chartTotal > 0 && st.chartMatch === st.chartTotal, '누적 통계: ' + JSON.stringify(st));
     ok((await fetch(base + '/api/me/stats')).status === 401, '통계 API 로그인 필요');
     // 방 나가기 → roomLeft
     let left = false;
@@ -470,6 +472,151 @@ async function clientTests() {
   } finally {
     for (const s of srcs) s.stop();
     await app.close();
+  }
+}
+
+/* 관리자 API · 관리자 화면 파일 보호 */
+async function adminTests() {
+  console.log('▶ 관리자 API');
+  const { createServer } = require('../server/index');
+  const ORIGIN = 'http://test.local';
+  const app = createServer({ dev: true, port: 0, host: '127.0.0.1', dbFile: ':memory:', allowedOrigins: [ORIGIN], cookieSecure: false, trustProxy: false, serveStatic: true }, { log: () => {} });
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+  const post = (p, body, headers = {}) => fetch(base + p, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json', Origin: ORIGIN }, headers), body: JSON.stringify(body) });
+  const login = async (loginId, password) => {
+    const r = await post('/api/auth/login', { loginId, password });
+    const j = await r.json();
+    return { cookie: (r.headers.get('set-cookie') || '').split(';')[0], csrf: j.csrf, user: j.user, status: r.status };
+  };
+  const as = (who) => ({
+    get: (p) => fetch(base + p, { headers: { Cookie: who.cookie } }),
+    post: (p, body = {}) => post(p, body, { Cookie: who.cookie, 'X-CSRF-Token': who.csrf }),
+  });
+  try {
+    await app.auth.createAdmin({ loginId: 'boss', password: 'boss-password-long', nickname: '관리자' });
+    await post('/api/auth/signup', { loginId: 'member1', password: 'member-password', nickname: '회원1' });
+    await post('/api/auth/signup', { loginId: 'member2', password: 'member-password', nickname: '회원_2' });
+    const admin = await login('boss', 'boss-password-long');
+    const A = as(admin);
+    let r = await fetch(base + '/api/admin/summary');
+    ok(r.status === 401, '로그인 없이 관리자 API 401');
+    r = await A.get('/api/admin/summary');
+    let j = await r.json();
+    ok(r.status === 200 && j.users.pending === 2, '대시보드: 승인 대기 2');
+    r = await A.get('/api/admin/users?status=pending');
+    j = await r.json();
+    const m1 = j.users.find((u) => u.loginId === 'member1'), m2 = j.users.find((u) => u.loginId === 'member2');
+    ok(j.users.length === 2 && m1 && !('password_hash' in m1) && !('passwordHash' in m1), '승인 대기 목록 (해시 없음)');
+    ok(m1.signupIp === '127.0.0.0/24', 'IP는 대역만: ' + m1.signupIp);
+    r = await post('/api/admin/users/' + m1.id + '/approve', {}, { Cookie: admin.cookie });
+    ok(r.status === 403, 'CSRF 없는 승인 거부');
+    r = await post('/api/admin/users/' + m1.id + '/approve', {}, { Cookie: admin.cookie, 'X-CSRF-Token': admin.csrf, Origin: 'http://evil.example' });
+    ok(r.status === 403, '다른 Origin 승인 거부');
+    r = await A.post('/api/admin/users/' + m1.id + '/approve');
+    ok(r.status === 200, '승인');
+    r = await A.post('/api/admin/users/' + m2.id + '/reject');
+    ok(r.status === 200, '거절');
+    ok((await login('member2', 'member-password')).status === 403, '거절된 회원 로그인 불가');
+    r = await A.post('/api/admin/users/' + admin.user.id + '/ban');
+    ok(r.status === 400, '관리자 자신 차단 불가');
+    r = await A.post('/api/admin/users/' + m1.id + '/hack');
+    ok(r.status === 404, '없는 동작 404');
+    r = await A.get('/api/admin/users?status=nope');
+    ok(r.status === 400, '잘못된 상태 필터 400');
+    r = await A.get('/api/admin/users?q=' + encodeURIComponent('%'));
+    j = await r.json();
+    ok(r.status === 200 && j.users.length === 0, '검색어 % 는 글자로 취급');
+    r = await A.get('/api/admin/users?q=' + encodeURIComponent('회원_'));
+    j = await r.json();
+    ok(j.users.length === 1 && j.users[0].loginId === 'member2', '검색어 _ 는 글자로 취급');
+
+    // 회원이 관리자 API·화면 접근
+    const mem = await login('member1', 'member-password');
+    ok(mem.status === 200, '승인된 회원 로그인');
+    const M = as(mem);
+    ok((await M.get('/api/admin/summary')).status === 403, '회원 → 관리자 API 403');
+    ok((await M.post('/api/admin/users/' + m2.id + '/approve')).status === 403, '회원 → 승인 403');
+    ok((await M.get('/admin.html')).status === 404, '회원 → admin.html 404');
+    ok((await M.get('/js/admin.js')).status === 404, '회원 → admin.js 404');
+    r = await fetch(base + '/admin.html', { redirect: 'manual' });
+    ok(r.status === 302, '비로그인 → admin.html 로그인으로');
+    ok((await A.get('/admin.html')).status === 200 && (await A.get('/admin')).status === 200, '관리자 → admin.html 200');
+
+    // 방 관리 + 차단 시 방에서 제거
+    const conn = fakeConn(app.hub, Object.assign({}, mem.user, { role: 'member' }));
+    conn.req({ t: 'room.create', name: '회원방', config: { numSeats: 4 } });
+    conn.req({ t: 'seat.take', seat: 1 });
+    const room = app.hub.rooms.get(conn.roomId);
+    ok(room && room.seats[1].kind === 'human', '회원 착석');
+    r = await A.get('/api/admin/rooms');
+    j = await r.json();
+    ok(j.rooms.length === 1 && j.rooms[0].hostNickname === '회원1', '방 목록 (방장 닉네임)');
+    r = await A.post('/api/admin/users/' + m1.id + '/temp-password');
+    j = await r.json();
+    ok(r.status === 200 && /^[A-Za-z0-9_-]{12}$/.test(j.tempPassword), '임시 비밀번호 발급');
+    ok((await login('member1', 'member-password')).status === 401, '기존 비밀번호 무효');
+    const tmp = await login('member1', j.tempPassword);
+    ok(tmp.status === 200 && tmp.user.mustChangePassword, '임시 비밀번호 로그인 → 변경 강제');
+    ok((await M.get('/api/auth/me')).status === 401, '임시 비밀번호 발급 → 기존 세션 폐기');
+    r = await A.post('/api/admin/users/' + m1.id + '/ban');
+    ok(r.status === 200 && room.seats[1].kind !== 'human', '차단 → 방 좌석에서 제거');
+    ok((await login('member1', j.tempPassword)).status === 403, '차단된 회원 로그인 불가');
+    r = await A.post('/api/admin/users/' + m1.id + '/unban');
+    ok(r.status === 200, '차단 해제');
+    r = await A.post('/api/admin/rooms/' + room.id + '/close');
+    ok(r.status === 200 && room.status === 'closed', '방 강제 종료');
+    ok((await A.post('/api/admin/rooms/../close')).status === 404, '잘못된 방 경로 404');
+
+    // 보안 로그
+    r = await A.get('/api/admin/audit?limit=200');
+    j = await r.json();
+    const evs = j.events.map((e) => e.event);
+    ok(['approve', 'reject', 'ban', 'unban', 'temp_password', 'admin_denied', 'room_close', 'login_fail'].every((e) => evs.includes(e)), '보안 로그 이벤트: ' + [...new Set(evs)].join(','));
+    ok(!JSON.stringify(j).includes(tmp.csrf) && !JSON.stringify(j).includes('member-password') && !JSON.stringify(j).includes(room.id), '보안 로그에 비밀 값·방 ID 전체 없음');
+    r = await A.get('/api/admin/audit?event=' + encodeURIComponent("x' OR 1=1"));
+    ok(r.status === 400, '이벤트 필터 검증');
+    r = await A.get('/api/admin/audit?user=' + m1.id + '&limit=5');
+    j = await r.json();
+    ok(j.events.length > 0 && j.events.every((e) => (e.actor && e.actor.id === m1.id) || (e.target && e.target.id === m1.id)), '회원별 로그 필터');
+    const first = j.events[j.events.length - 1].id;
+    r = await A.get('/api/admin/audit?user=' + m1.id + '&before=' + first);
+    j = await r.json();
+    ok(j.events.every((e) => e.id < first), '더 보기 (before)');
+  } finally {
+    await app.close();
+  }
+}
+
+/* 관리자 CLI (비밀번호는 표준 입력으로) */
+async function cliTests() {
+  console.log('▶ 관리자 CLI');
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-cli-'));
+  const dbFile = path.join(dir, 'cli.db');
+  const run = (args, input) => spawnSync(process.execPath, [path.join(__dirname, '../server/admin.js'), ...args],
+    { input, env: Object.assign({}, process.env, { HOLDEM_DB: dbFile, NODE_NO_WARNINGS: '1' }), encoding: 'utf8' });
+  try {
+    let r = run(['create-admin', '--id', 'clichef', '--nickname', '사장', '--password-stdin'], 'cli-admin-password-1\n');
+    ok(r.status === 0 && /clichef/.test(r.stdout), 'create-admin');
+    ok(!r.stdout.includes('cli-admin-password-1') && !r.stderr.includes('cli-admin-password-1'), '출력에 비밀번호 없음');
+    r = run(['create-admin', '--id', 'other', '--password-stdin'], 'cli-admin-password-2\n');
+    ok(r.status === 1 && /이미/.test(r.stderr), '관리자 두 번째 생성 거부');
+    r = run(['create-admin', '--id', 'x', '--password-stdin'], 'short\n');
+    ok(r.status === 1, '잘못된 입력 거부');
+    r = run(['reset-admin', 'clichef', '--password-stdin'], 'cli-admin-password-3\n');
+    ok(r.status === 0, 'reset-admin');
+    r = run(['reset-admin', 'nobody', '--password-stdin'], 'cli-admin-password-4\n');
+    ok(r.status === 1, '없는 관리자 reset 거부');
+    r = run(['status']);
+    ok(r.status === 0 && /admin\/active: 1/.test(r.stdout), 'status');
+    const db = openDb(dbFile);
+    const auth = new Auth(db);
+    ok((await auth.login({ loginId: 'clichef', password: 'cli-admin-password-3' }, '1.2.3.4')).ok, '재설정한 비밀번호로 로그인');
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

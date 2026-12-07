@@ -341,7 +341,7 @@
 
   function renderTop() {
     const lvl = game.cfg.mode === 'tournament' ? ` · 레벨 <b>${game.level + 1}</b> (다음 상승까지 ${game.cfg.levelHands - ((game.handNo - 1) % game.cfg.levelHands)}핸드)` : '';
-    $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
+    if (!game.handNo) { $('topInfo').innerHTML = ''; } else $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
     $('modePractice').classList.toggle('on', S.uiMode === 'practice');
     $('modeGuide').classList.toggle('on', S.uiMode === 'guide');
   }
@@ -424,7 +424,7 @@
       const pots = H.Game.computePots(game.players);
       if (pots.length > 1) potHtml += `<span class="side-pots">${pots.map((pp, i) => (i ? `사이드${i} ` : '메인 ') + fmt(pp.amount)).join(' · ')}</span>`;
     }
-    if (game.handOver) potHtml = `팟 ${fmt(game.result.pots.reduce((s, p) => s + p.amount, 0))}`;
+    if (game.handOver && game.result) potHtml = `팟 ${fmt(game.result.pots.reduce((s, p) => s + p.amount, 0))}`;
     $('pot').innerHTML = potHtml;
 
     // 배너
