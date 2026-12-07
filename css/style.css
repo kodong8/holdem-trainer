@@ -286,3 +286,14 @@ fieldset input[type=number] { width: 120px; }
 
 .btn-link { color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; text-decoration: none; }
 .btn-link:hover { border-color: var(--accent); }
+
+/* 성향 배지 */
+.prof { display: inline-block; font-size: 9px; font-weight: 700; border-radius: 4px; padding: 0 3px; margin-left: 3px; vertical-align: 1px; }
+.prof-gto { background: #24303c; color: #9fb0c0; }
+.prof-nit { background: #23415e; color: #9cd1ff; }
+.prof-lag { background: #5e2320; color: #ffb3ad; }
+.prof-station { background: #4a3d12; color: #f2c94c; }
+.prof-random { background: #3b2457; color: #d6b3ff; }
+.opp-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.opp-table th, .opp-table td { padding: 4px 3px; border-bottom: 1px solid var(--line); text-align: right; }
+.opp-table th:first-child, .opp-table td:first-child { text-align: left; }

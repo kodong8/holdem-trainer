@@ -98,19 +98,21 @@
           <label>모드
             <select name="uiMode"><option value="practice">연습 모드 (힌트는 H키로)</option><option value="guide">가이드 모드 (초보자: 항상 해설)</option></select>
           </label>
-          <label>봇 생각 시간 (ms) <input type="number" name="botDelay" min="0" step="100" /></label>
+          <label>봇 생각 시간 (ms) <input type="number" name="botDelay" min="0" /></label>
           <label>내 액션 제한 시간 (초, 0=없음) <input type="number" name="actionTimer" min="0" /></label>
           <label class="chk"><input type="checkbox" name="autoNext" /> 다음 핸드 자동 진행</label>
-          <label>자동 진행 대기 (ms) <input type="number" name="nextDelay" min="500" step="100" /></label>
+          <label>자동 진행 대기 (ms) <input type="number" name="nextDelay" min="500" /></label>
           <label class="chk"><input type="checkbox" name="showBotCards" /> 봇 카드 공개 (학습용)</label>
           <label class="chk"><input type="checkbox" name="unitBB" /> 금액을 BB 단위로 표시</label>
           <label class="chk"><input type="checkbox" name="fourColor" /> 4색 덱</label>
-          <label>에쿼티 계산 정밀도 (시뮬 횟수) <input type="number" name="eqIters" min="100" max="5000" step="100" /></label>
+          <label>에쿼티 계산 정밀도 (시뮬 횟수) <input type="number" name="eqIters" min="100" max="5000" /></label>
         </fieldset>
       </div>
       <fieldset>
         <legend>좌석 (위→아래 = 시계방향 순서)</legend>
         <div class="bulk">모든 좌석 칩 <input type="number" id="bulkStack" min="1" /> <button type="button" id="bulkApply">일괄 적용</button></div>
+        <div class="bulk">모든 봇 성향 <select id="bulkProfile"></select> <button type="button" id="bulkProfileApply">일괄 적용</button> <button type="button" id="bulkProfileRandom">무작위 배정</button></div>
+        <div class="bulk muted small" id="profileHelp"></div>
         <table class="seat-table">
           <thead><tr><th>#</th><th>나</th><th>이름</th><th>성향</th><th>시작 칩</th><th>순서</th></tr></thead>
           <tbody id="seatRows"></tbody>
@@ -120,7 +122,7 @@
         <button type="button" id="btnResetDefaults">기본값</button>
         <span class="spacer"></span>
         <button value="cancel" formnovalidate>취소</button>
-        <button value="ok" class="primary" id="btnApply">적용하고 새 게임</button>
+        <button type="button" class="primary" id="btnApply">적용하고 새 게임</button>
       </div>
     </form>
   </dialog>

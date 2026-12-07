@@ -45,6 +45,7 @@
   let handLogs = {};
   let recentReads = [];
   let curHandFlags = null;
+  let oppStats = {}, oppCountedHand = 0;
 
   const human = () => game && game.players.find((p) => p.isHuman);
   const fmt = (x) => {
@@ -96,6 +97,7 @@
     stats = { hands: 0, netBB: 0, net: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, sawFlop: 0, wtsd: 0, wsd: 0, pre: 0, preMatch: 0, post: 0, postMatch: 0, mistakes: [] };
     handLogs = {};
     recentReads = [];
+    oppStats = {}; oppCountedHand = 0;
     $('log').innerHTML = '';
     logLine(0, 'log-hand', `새 게임 — ${n}인 · ${S.mode === 'cash' ? '캐시' : '토너먼트'} · 블라인드 ${S.sb}/${S.bb}${+S.ante ? ' · 앤티 ' + S.ante : ''}`);
     document.body.classList.toggle('four', !!S.fourColor);
@@ -216,6 +218,19 @@
   function onHandOver() {
     clearTimer();
     const me = human();
+    if (oppCountedHand !== game.handNo) {
+      oppCountedHand = game.handNo;
+      for (const p of game.players) {
+        if (!p.inHand) continue;
+        const o = (oppStats[p.id] = oppStats[p.id] || { hands: 0, vpip: 0, pfr: 0, aggr: 0, pass: 0 });
+        const acts = game.actions.filter((a) => a.pid === p.id && a.type !== 'post');
+        const pre = acts.filter((a) => a.street === 'preflop');
+        o.hands++;
+        if (pre.some((a) => a.type === 'call' || a.isRaise)) o.vpip++;
+        if (pre.some((a) => a.isRaise)) o.pfr++;
+        for (const a of acts) if (a.street !== 'preflop') { if (a.isRaise) o.aggr++; else if (a.type === 'call') o.pass++; }
+      }
+    }
     if (curHandFlags && curHandFlags.inHand && !curHandFlags.counted) {
       curHandFlags.counted = true;
       const acts = game.actions.filter((a) => a.pid === me.id);
@@ -380,7 +395,7 @@
       html += `<div class="${cls.join(' ')}" style="left:${x}%;top:${y}%">
         <div class="hole">${cards}</div>
         <div class="plate">${tag}
-          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${p.posLabel}</span>` : ''}</div>
+          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${p.posLabel}</span>` : ''}${!p.isHuman ? `<span class="prof prof-${p.profile}" title="${esc((St.PROFILES[p.profile] || St.PROFILES.gto).desc)}">${(St.PROFILES[p.profile] || St.PROFILES.gto).short}</span>` : ''}</div>
           <div class="stack">${p.out ? (p.place ? p.place + '위' : 'OUT') : fmt(p.stack)}${game.handOver && p.inHand && p.net ? ` <span class="${p.net > 0 ? 'pos-net' : 'neg-net'}">${p.net > 0 ? '+' : ''}${fmt(p.net)}</span>` : ''}</div>
           ${hn}${thinking}${timer}
         </div></div>`;
@@ -611,6 +626,15 @@
     html += card('포스트플랍 가이드 일치', pc(s.postMatch, s.post), `${s.postMatch}/${s.post} 결정`);
     if (me) html += card('현재 스택', fmt(me.stack), `리바이 ${me.rebuys}회`);
     html += '</div>';
+    // 상대 HUD
+    const bots = game.players.filter((p) => !p.isHuman);
+    html += `<h4 style="margin:14px 0 2px">상대 통계 (HUD)</h4><div class="muted small">VPIP=참여율 · PFR=프리플랍 레이즈율 · AF=포스트플랍 벳·레이즈/콜 비율</div>
+      <table class="opp-table"><tr><th>이름</th><th>핸드</th><th>VPIP</th><th>PFR</th><th>AF</th></tr>${bots.map((p) => {
+        const o = oppStats[p.id] || { hands: 0, vpip: 0, pfr: 0, aggr: 0, pass: 0 };
+        const pr = St.PROFILES[p.profile] || St.PROFILES.gto;
+        return `<tr><td>${esc(p.name)} <span class="prof prof-${pr.id}">${pr.short}</span></td><td>${o.hands}</td><td>${pc(o.vpip, o.hands)}</td><td>${pc(o.pfr, o.hands)}</td><td>${o.pass ? (o.aggr / o.pass).toFixed(1) : o.aggr ? '∞' : '-'}</td></tr>`;
+      }).join('')}</table>
+      <div class="muted small">참고 기준(시뮬레이션 6인): GTO 20/15 · 보수 12/8 · 공격 31/25 · 콜링 36/11 · 랜덤 31/22</div>`;
     if (s.mistakes.length) {
       html += `<h4 style="margin:14px 0 6px">최근 다르게 플레이한 지점</h4>`;
       html += s.mistakes.map((m) => `<div class="g-sec small"><b>#${m.handNo} ${m.street}</b> ${esc(m.hand)} @ ${esc(m.pos)}<br><span class="muted">${esc(m.situation)}</span><br>내 선택: <span class="log-bad">${esc(m.did)}</span> · 권장: <span class="log-good">${esc(m.rec)}</span></div>`).join('');
@@ -673,6 +697,8 @@
     for (const k of ['numPlayers', 'mode', 'levelHands', 'sb', 'bb', 'ante', 'uiMode', 'botDelay', 'actionTimer', 'nextDelay', 'eqIters']) f[k].value = draft[k];
     for (const k of ['bbAnte', 'autoRebuy', 'autoNext', 'showBotCards', 'unitBB', 'fourColor']) f[k].checked = !!draft[k];
     $('bulkStack').value = draft.players[0].stack;
+    $('bulkProfile').innerHTML = Object.values(St.PROFILES).map((pr) => `<option value="${pr.id}">${pr.name}</option>`).join('');
+    $('profileHelp').innerHTML = Object.values(St.PROFILES).map((pr) => `<b>${pr.short}</b> ${esc(pr.desc)}`).join(' · ');
     drawSeatRows();
     $('settingsDlg').showModal();
   }
@@ -689,15 +715,15 @@
         <td>${i + 1}</td>
         <td><input type="radio" name="hs" value="${i}" ${draft.humanSeat === i ? 'checked' : ''}></td>
         <td><input type="text" data-k="name" value="${esc(p.name)}" maxlength="12"></td>
-        <td><select data-k="profile">${Object.values(St.PROFILES).map((pr) => `<option value="${pr.id}">${pr.name}</option>`).join('')}
-            <option disabled>보수적 (준비 중)</option><option disabled>공격적 (준비 중)</option><option disabled>랜덤 (준비 중)</option></select></td>
+        <td>${draft.humanSeat === i ? '<span class="muted">— (나)</span>' : `<select data-k="profile">${Object.values(St.PROFILES).map((pr) => `<option value="${pr.id}" title="${esc(pr.desc)}">${pr.name}</option>`).join('')}</select>`}</td>
         <td><input type="number" data-k="stack" min="1" value="${p.stack}"></td>
         <td><button type="button" data-mv="-1">▲</button> <button type="button" data-mv="1">▼</button></td></tr>`;
     }
     $('seatRows').innerHTML = html;
     $('seatRows').querySelectorAll('tr').forEach((tr) => {
       const i = +tr.dataset.i;
-      tr.querySelector('[data-k=profile]').value = draft.players[i].profile || 'gto';
+      const ps = tr.querySelector('[data-k=profile]');
+      if (ps) ps.value = St.PROFILES[draft.players[i].profile] ? draft.players[i].profile : 'gto';
       tr.querySelectorAll('[data-k]').forEach((inp) => inp.addEventListener('input', () => {
         draft.players[i][inp.dataset.k] = inp.dataset.k === 'stack' ? +inp.value : inp.value;
       }));
@@ -772,6 +798,16 @@
       const v = +$('bulkStack').value;
       if (v > 0) { draft.players.forEach((p) => (p.stack = v)); drawSeatRows(); }
     };
+    $('bulkProfileApply').onclick = () => {
+      const v = $('bulkProfile').value;
+      draft.players.forEach((p, i) => { if (i !== draft.humanSeat) p.profile = v; });
+      drawSeatRows();
+    };
+    $('bulkProfileRandom').onclick = () => {
+      const ids = Object.keys(St.PROFILES);
+      draft.players.forEach((p, i) => { if (i !== draft.humanSeat) p.profile = ids[Math.floor(Math.random() * ids.length)]; });
+      drawSeatRows();
+    };
     $('btnResetDefaults').onclick = () => {
       draft = defaultSettings();
       const f = $('settingsForm');
@@ -779,8 +815,7 @@
       for (const k of ['bbAnte', 'autoRebuy', 'autoNext', 'showBotCards', 'unitBB', 'fourColor']) f[k].checked = !!draft[k];
       drawSeatRows();
     };
-    $('btnApply').onclick = (e) => { if (!applySettings()) e.preventDefault(); };
-    $('settingsDlg').addEventListener('close', () => { if ($('settingsDlg').returnValue === 'ok') newGame(); });
+    $('btnApply').onclick = () => { if (applySettings()) { $('settingsDlg').close(); newGame(); } };
     $('btnRanges').onclick = () => {
       const me = human();
       openRange(me && me.posKey != null && me.posKey !== 'BB' ? Rg.rfiKey(me.posKey) : 'RFI:3');

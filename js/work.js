@@ -165,7 +165,7 @@
       if (showdown && p.shown) note += ` (${p.handName})`;
       const la = p.lastAction;
       rows.push([
-        { v: p.name }, { v: p.inHand ? p.posLabel : '' }, { v: fmt(p.stack), cls: 'num' }, { v: p.bet ? fmt(p.bet) : '', cls: 'num' },
+        { v: p.name }, { v: (p.inHand ? p.posLabel : '') + (!p.isHuman && p.profile && p.profile !== 'gto' ? ` · ${St.PROFILES[p.profile].short}` : '') }, { v: fmt(p.stack), cls: 'num' }, { v: p.bet ? fmt(p.bet) : '', cls: 'num' },
         { v: la && p.inHand ? (la.type === 'allin' ? '전액' : ACT[la.type]) + (la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : '') : '' },
         { v: cards, cls: 'code' + (p.isHuman ? ' hl' : '') }, { v: note, cls: game.handOver && p.net > 0 ? 'pos' : game.handOver && p.net < 0 ? 'neg' : '' },
       ]);

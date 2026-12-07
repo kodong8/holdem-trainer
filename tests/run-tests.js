@@ -133,6 +133,18 @@ console.log('▶ 규칙 시나리오');
   ok(g.players[0].stack >= 700, 'A는 최소 700 돌려받음');
 }
 
+console.log('▶ 성향');
+{
+  const { measure } = require('./profile-sim.js');
+  const { st, errors } = measure(1500, 40);
+  const v = (k) => st[k].vpip / st[k].hands, pf = (k) => st[k].pfr / st[k].hands;
+  ok(errors === 0, '성향 시뮬레이션 에러 없음');
+  ok(v('nit') < v('gto') && v('gto') < v('lag') && v('gto') < v('station'), `VPIP 순서 nit<gto<lag,station (${['nit', 'gto', 'lag', 'station'].map((k) => (v(k) * 100).toFixed(0)).join('/')})`);
+  ok(pf('station') < pf('gto') && pf('gto') < pf('lag'), `PFR 순서 station<gto<lag (${['station', 'gto', 'lag'].map((k) => (pf(k) * 100).toFixed(0)).join('/')})`);
+  const S = H.Strategy, gto = S.PROFILES.gto;
+  ok(JSON.stringify(S.profileFreq(gto, 'AKs', 0.5, 0.3, 20, true)) === JSON.stringify({ r: 0.5, c: 0.3 }), 'GTO 는 차트 그대로');
+}
+
 console.log('▶ 가이드');
 {
   const g = new H.Game({ players: [{ name: '나', stack: 10000, isHuman: true }, { name: 'B', stack: 10000 }, { name: 'C', stack: 10000 }, { name: 'D', stack: 10000 }, { name: 'E', stack: 10000 }, { name: 'F', stack: 10000 }], sb: 50, bb: 100 });

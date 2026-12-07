@@ -7,21 +7,8 @@
   const Ev = H.Evaluator, Rg = H.Ranges, Eq = H.Equity, St = H.Strategy;
   const pct = (x, d = 0) => (x * 100).toFixed(d) + '%';
 
-  /* 169개 스타팅 핸드 순위 (랜덤 1명 상대 에쿼티 기준, 최초 1회 계산) */
-  let handRank = null;
-  function computeHandRank() {
-    if (handRank) return handRank;
-    const list = [];
-    for (const lab of Rg.ALL_LABELS) {
-      const [a, b] = Rg.combosOf(lab)[0];
-      list.push({ lab, eq: Eq.equity([a, b], [], [null], 400), n: Rg.combosOf(lab).length });
-    }
-    list.sort((x, y) => y.eq - x.eq);
-    let cum = 0;
-    handRank = {};
-    list.forEach((h, i) => { cum += h.n; handRank[h.lab] = { rank: i + 1, topPct: (cum / 1326) * 100, eq: h.eq }; });
-    return handRank;
-  }
+  /* 169개 스타팅 핸드 순위 — 전략 모듈과 공유 */
+  const computeHandRank = () => St.handRank();
 
   const POS_TIPS = {
     BTN: '버튼 — 포스트플랍에서 항상 마지막에 행동. 가장 유리한 자리라 가장 넓게 플레이',
@@ -128,16 +115,18 @@
     const dists = adv.dists || null;
     for (const q of opps) {
       if (game.street === 'preflop' && !game.actions.some((a) => a.pid === q.id && a.type !== 'post')) {
-        oppItems.push({ label: `${q.name} (${q.posLabel})`, value: '아직 액션 전', tip: '내 뒤에서 행동 — 대부분 폴드하지만 강한 핸드면 레이즈할 수 있음' });
+        const pr0 = St.profileOf(q);
+        oppItems.push({ label: `${q.name} (${q.posLabel}) · ${pr0.short}`, value: '아직 액션 전', tip: '내 뒤에서 행동 — 대부분 폴드하지만 강한 핸드면 레이즈할 수 있음' + (pr0.id !== 'gto' ? ` · ${pr0.exploit}` : '') });
         continue;
       }
       const est = St.estimateRange(game, q);
+      const pr = St.profileOf(q);
       const kinds = dists ? (dists.find((d) => d.player.id === q.id) || {}).kinds || [] : [];
       const kindKo = kinds.map((k) => ({ aggr: '벳/레이즈', call: '콜', check: '체크' }[k]));
       oppItems.push({
-        label: `${q.name} (${q.posLabel})`,
+        label: `${q.name} (${q.posLabel}) · ${pr.short}`,
         value: `약 ${est.pct.toFixed(0)}% 레인지`,
-        tip: est.desc + (kindKo.length ? ` → 이후 ${kindKo.join(', ')} (베팅할수록 강한 핸드 쪽으로 좁혀짐)` : ''),
+        tip: est.desc + (kindKo.length ? ` → 이후 ${kindKo.join(', ')} (베팅할수록 강한 핸드 쪽으로 좁혀짐)` : '') + (pr.id !== 'gto' ? ` · 💡 ${pr.exploit}` : ''),
         chartKey: est.key,
       });
     }

@@ -137,11 +137,21 @@
 
   // 상대의 포스트플랍 액션별 핸드 강도 가중치 (베팅할수록 강한 쪽으로 레인지가 좁아짐)
   const ACTION_MULT = {
-    aggr: { strong: 1, good: 0.7, medium: 0.35, draw: 0.55, air: 0.2 },
+    aggr: { strong: 1, good: 0.8, medium: 0.45, draw: 0.7, air: 0.35 },
     call: { strong: 0.7, good: 1, medium: 0.75, draw: 0.8, air: 0.15 },
     check: { strong: 0.5, good: 0.8, medium: 1, draw: 0.85, air: 1 },
   };
-  function narrow(dist, board, actionKinds) {
+  // 성향별 보정: 블러프 많은 상대는 베팅 레인지에 약한 핸드가 더 많고, 콜 많은 상대는 콜 레인지가 넓음
+  function multFor(kind, c, prof) {
+    let m = ACTION_MULT[kind][c];
+    if (!prof) return m;
+    if (kind === 'aggr' && (c === 'air' || c === 'draw' || c === 'medium')) m *= prof.bluffScale;
+    if (kind === 'call' && (c === 'air' || c === 'medium' || c === 'draw')) m *= 1 - prof.callMargin * 8;
+    if (kind === 'call' && c === 'strong') m /= Math.max(0.3, prof.aggression);   // 패시브 상대는 강한 핸드도 콜
+    if (kind === 'check' && c === 'strong') m /= Math.max(0.3, prof.aggression);
+    return Math.max(0.01, Math.min(1, m));
+  }
+  function narrow(dist, board, actionKinds, prof) {
     if (!actionKinds.length || board.length < 3) return dist;
     const cls = classifier(board);
     const kinds = actionKinds.slice(-4);
@@ -149,7 +159,7 @@
     for (let i = 0; i < w.length; i++) {
       const c = cls(dist.a[i], dist.b[i]);
       let m = 1;
-      for (const k of kinds) m *= ACTION_MULT[k][c];
+      for (const k of kinds) m *= multFor(k, c, prof);
       w[i] *= m;
     }
     const nd = finalize({ a: dist.a, b: dist.b, w });

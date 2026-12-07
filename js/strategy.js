@@ -5,12 +5,15 @@
  * 포스트플랍: 실시간 솔버는 불가능하므로 "상대 추정 레인지 대비 몬테카를로 에쿼티 +
  *           팟 오즈 + MDF(최소 방어 빈도) + 밸류/블러프 비율" 기반 휴리스틱.
  *
- * 성향(profile) 확장 포인트: PROFILES 에 파라미터만 추가하면 됨.
- *   rangeScale  : 프리플랍 레인지 폭 (1=차트 그대로, <1 타이트, >1 루즈)
- *   aggression  : 포스트플랍 벳/레이즈 빈도 배수
- *   bluffScale  : 블러프 빈도 배수
- *   callMargin  : 콜에 필요한 에쿼티 여유 (+ 면 보수적)
- *   noise       : 0~1, 무작위 액션 섞는 비율
+ * 성향(profile) — 두 축(타이트↔루즈, 패시브↔어그레시브) + 무작위성
+ *   rangeScale : 프리플랍 참여 레인지 폭 배율 (1=차트, <1 타이트, >1 루즈)
+ *   blur       : 레인지 경계 흐림. 핸드 강도 순위 기준으로 경계에서 멀어질수록 확률이 부드럽게 감소
+ *   raiseBias  : 참여할 때 레이즈 비중 배율 (<1 이면 콜/림프 위주)
+ *   aggression : 포스트플랍 벳/레이즈 빈도 배수
+ *   bluffScale : 블러프 빈도 배수
+ *   callMargin : 콜에 필요한 에쿼티 여유 (+ 엄격, - 느슨)
+ *   noise      : 엉뚱한 액션(무작위) 확률
+ *   sizeJitter : 베팅 크기 흔들림 (0.5 = ±50%)
  */
 (function (root) {
   'use strict';
@@ -19,13 +22,99 @@
   const rnd = () => H.Cards.random();
 
   const PROFILES = {
-    gto: { id: 'gto', name: 'GTO (정석)', rangeScale: 1, aggression: 1, bluffScale: 1, callMargin: 0, noise: 0 },
-    // 이후 추가 예정 — UI 에는 '준비 중'으로 노출
-    // tight:  { id:'tight',  name:'보수적', rangeScale:0.7, aggression:0.7, bluffScale:0.4, callMargin:0.05, noise:0 },
-    // lag:    { id:'lag',    name:'공격적', rangeScale:1.4, aggression:1.5, bluffScale:1.8, callMargin:-0.03, noise:0 },
-    // random: { id:'random', name:'랜덤',   rangeScale:1,   aggression:1,   bluffScale:1,   callMargin:0, noise:0.5 },
+    gto: {
+      id: 'gto', short: 'GTO', name: 'GTO (정석)', desc: '차트대로 플레이하는 기준 상대',
+      exploit: '정석 상대 — 차트와 팟 오즈대로 플레이',
+      rangeScale: 1, blur: 0, raiseBias: 1, aggression: 1, bluffScale: 1, callMargin: 0, noise: 0, sizeJitter: 0,
+    },
+    nit: {
+      id: 'nit', short: '보수', name: '보수적 (Nit)', desc: '좁은 레인지, 레이즈·블러프 적음, 콜 엄격',
+      exploit: '타이트 — 이 상대의 베팅·레이즈는 강하게 읽고, 내 블러프는 잘 통함',
+      rangeScale: 0.65, blur: 0.05, raiseBias: 0.85, aggression: 0.75, bluffScale: 0.4, callMargin: 0.05, noise: 0, sizeJitter: 0,
+    },
+    lag: {
+      id: 'lag', short: '공격', name: '공격적 (LAG)', desc: '넓은 레인지, 레이즈·블러프 많음',
+      exploit: '공격적 — 블러프가 많으니 중간 핸드로 더 자주 콜, 강한 핸드는 체크로 함정',
+      rangeScale: 1.3, blur: 0.05, raiseBias: 1.6, aggression: 1.5, bluffScale: 1.8, callMargin: -0.02, noise: 0, sizeJitter: 0.15,
+    },
+    station: {
+      id: 'station', short: '콜링', name: '콜링 스테이션', desc: '아주 넓게 콜, 레이즈·블러프 거의 안 함',
+      exploit: '콜이 많음 — 블러프 금지, 밸류 베팅을 크게. 이 상대의 레이즈는 매우 강함',
+      rangeScale: 1.6, blur: 0.15, raiseBias: 0.4, aggression: 0.45, bluffScale: 0.3, callMargin: -0.1, noise: 0.02, sizeJitter: 0.1,
+    },
+    random: {
+      id: 'random', short: '랜덤', name: '랜덤 (피쉬)', desc: '레인지 경계가 흐리고 가끔 엉뚱한 플레이',
+      exploit: '예측 불가 — 레인지가 넓으니 블러프보다 밸류 위주로 단순하게',
+      rangeScale: 1.2, blur: 0.3, raiseBias: 1, aggression: 1, bluffScale: 1.2, callMargin: -0.04, noise: 0.05, sizeJitter: 0.5,
+    },
   };
-  const profileOf = (p) => PROFILES[p.profile] || PROFILES.gto;
+  // 사람은 항상 GTO 기준으로 힌트/추정
+  const profileOf = (p) => (p.isHuman ? PROFILES.gto : PROFILES[p.profile] || PROFILES.gto);
+  const isNeutral = (pr) => pr.rangeScale === 1 && !pr.blur && pr.raiseBias === 1;
+
+  /* 169개 스타팅 핸드 강도 순위 (랜덤 1명 상대 에쿼티 기준, 최초 1회 계산)
+   * topPct = 이 핸드까지 포함했을 때 전체 콤보 중 상위 몇 % 인지 */
+  let HAND_RANK = null;
+  function handRank() {
+    if (HAND_RANK) return HAND_RANK;
+    const list = Rg.ALL_LABELS.map((lab) => {
+      const [a, b] = Rg.combosOf(lab)[0];
+      return { lab, eq: Eq.equity([a, b], [], [null], 400), n: Rg.combosOf(lab).length };
+    });
+    list.sort((x, y) => y.eq - x.eq);
+    let cum = 0;
+    HAND_RANK = {};
+    list.forEach((h, i) => { cum += h.n; HAND_RANK[h.lab] = { rank: i + 1, topPct: (cum / 1326) * 100, eq: h.eq }; });
+    return HAND_RANK;
+  }
+
+  // 차트(레이즈맵+콜맵)의 참여 비율 % — 레인지 경계 위치
+  const playPctCache = new Map();
+  function playPct(rMap, cMap, key) {
+    if (key && playPctCache.has(key)) return playPctCache.get(key);
+    const labs = new Set([...rMap.keys(), ...cMap.keys()]);
+    let s = 0;
+    for (const lab of labs) {
+      const r = rMap.get(lab) || 0, c = cMap.get(lab) || 0;
+      s += Rg.combosOf(lab).length * (r + (1 - r) * c);
+    }
+    const v = (s / 1326) * 100;
+    if (key) playPctCache.set(key, v);
+    return v;
+  }
+
+  /* 성향 적용: 차트상 (레이즈 r, 콜 c) → 성향 반영 (r', c')
+   * 1) 참여 확률 play = r + (1-r)c 를 핸드 순위 기준 경계 P → P×rangeScale 로 이동,
+   *    경계는 시그모이드로 흐림(blur). 루즈면 max(차트, 곡선), 타이트면 min(차트, 곡선)
+   * 2) 참여할 때 레이즈 비중을 raiseBias 로 조정 (나머지는 콜/림프) */
+  function profileFreq(prof, hand, r, c, P, hasCall) {
+    if (isNeutral(prof) || !(P > 0.01)) return { r, c };
+    const play0 = r + (1 - r) * c;
+    const x = handRank()[hand].topPct;
+    const P1 = Math.min(100, P * prof.rangeScale);
+    const s = Math.max(0.6, prof.blur * Math.max(P1, 8));
+    const g = 1 / (1 + Math.exp((x - P1) / s));
+    const play1 = prof.rangeScale >= 1 ? Math.max(play0, g) : Math.min(play0, g);
+    const share0 = play0 > 0 ? r / play0 : (hasCall ? 0 : 1);
+    let share1 = share0 * prof.raiseBias + (prof.raiseBias > 1 ? (prof.raiseBias - 1) * 0.2 : 0);
+    share1 = Math.max(0, Math.min(1, share1));
+    const r1 = play1 * share1;
+    const c1 = r1 >= 1 ? 0 : (play1 - r1) / (1 - r1);
+    return { r: r1, c: Math.max(0, Math.min(1, c1)) };
+  }
+
+  // 차트 전체에 성향을 적용한 레인지맵 (상대 레인지 추정용)
+  function profileRange(prof, ch, which) {
+    const P = playPct(ch.raise, ch.call, ch.key);
+    const hasCall = ch.call.size > 0;
+    const map = new Map();
+    for (const lab of Rg.ALL_LABELS) {
+      const { r, c } = profileFreq(prof, lab, ch.raise.get(lab) || 0, ch.call.get(lab) || 0, P, hasCall);
+      const v = which === 'raise' ? r : (1 - r) * c;
+      if (v > 0.001) map.set(lab, v);
+    }
+    return map;
+  }
 
   const LATE = (pos) => pos === 'BTN' || pos === 'SB' || pos === 'HU_BTN' || pos === 1;
   const pct = (x) => (x * 100).toFixed(1) + '%';
@@ -60,8 +149,13 @@
       return { map: Rg.ALL_RANGE, desc: '알 수 없음', pct: 100 };
     }
     const ch = Rg.getChart(key);
+    const prof = profileOf(q);
     let map;
-    if (which === 'raise') map = ch.raise;
+    if (!isNeutral(prof)) map = profileRange(prof, ch, which);
+    else if (which === 'raise') map = ch.raise;
+    if (map && Rg.rangePct(map) >= 2) {
+      // 성향 반영됨
+    } else if (which === 'raise') map = ch.raise;
     else {
       // 콜 레인지 = (1-레이즈빈도) × 콜빈도
       map = new Map();
@@ -75,7 +169,7 @@
     // 큰 올인 콜은 레인지가 강해짐
     const p = Rg.rangePct(map);
     if (p < 0.3) return { map: Rg.ALL_RANGE, desc: '예상 밖 라인 — 넓게 추정', pct: 100 };
-    return { map, desc: `${ch.title} · ${which === 'raise' ? '레이즈' : '콜'}`, pct: p, key };
+    return { map, desc: `${ch.title} · ${which === 'raise' ? '레이즈' : '콜'}${prof.id !== 'gto' ? ` (${prof.name} 보정)` : ''}`, pct: p, key, profile: prof };
   }
 
   function postflopKinds(game, q) {
@@ -100,7 +194,7 @@
       let dist = Eq.buildDist(est.map, dead);
       if (!dist.total) dist = Eq.buildDist(Rg.ALL_RANGE, dead);
       const kinds = postflopKinds(game, q);
-      dist = Eq.narrow(dist, game.board, kinds);
+      dist = Eq.narrow(dist, game.board, kinds, profileOf(q));
       return { player: q, est, dist, kinds };
     });
   }
@@ -179,6 +273,18 @@
       raiseTo = L.maxTo;
       situation = '5벳 이상';
     }
+
+    // 성향 반영 (GTO 는 차트 그대로)
+    const prof = profileOf(p);
+    if (chartKey && !isNeutral(prof)) {
+      const rMap = Rg.getChart(chartKey).raise;
+      const cMap = callChartKey ? Rg.getChart(callChartKey).call : new Map();
+      const P = playPct(rMap, cMap, chartKey + '|' + (callChartKey || ''));
+      const before = { raise, call };
+      ({ r: raise, c: call } = profileFreq(prof, hand, raise, call, P, cMap.size > 0));
+      if (Math.abs(before.raise - raise) + Math.abs(before.call - call) > 0.05) notes.push(`${prof.name} 성향 반영`);
+    }
+    if (prof.sizeJitter && raiseTo < L.maxTo) raiseTo *= 1 + (rnd() * 2 - 1) * prof.sizeJitter * 0.5;
 
     if (raiseTo >= 0.4 * L.maxTo) raiseTo = L.maxTo;
     raiseTo = Math.round(raiseTo);
@@ -269,8 +375,9 @@
       } else if (draw.strong && !river && eq + 0.07 >= potOdds && L.toCall <= 0.3 * p.stack) {
         pBet = L.canRaise && nOpp === 1 ? 0.12 * prof.bluffScale : 0; pCall = 1 - pBet;
         notes.push('드로우 + 임플라이드 오즈 → 콜');
-      } else if (potOdds <= 0.25 && eq >= potOdds * 0.85) {
-        pCall = 0.6; notes.push('작은 벳 — MDF 고려해 일부 방어');
+      } else if (eq >= potOdds * (potOdds <= 0.25 ? 0.8 : 0.7) - margin) {
+        // MDF(최소 방어 빈도): 경계선 핸드는 일부 콜해서 블러프에 착취당하지 않게
+        pCall = potOdds <= 0.25 ? 0.65 : 0.45; notes.push('경계선 — MDF 고려해 일부 방어 (블러프 대비)');
       } else {
         notes.push(`에쿼티 ${pct(eq)} < 필요 ${pct(potOdds)} → 폴드`);
       }
@@ -280,6 +387,8 @@
       raiseTo = Math.round(game.currentBet * (nOpp === 1 ? 3 : 3.5));
       raiseTo = Math.max(L.minTo, raiseTo);
     }
+    // 베팅 크기 흔들기 (성향)
+    if (prof.sizeJitter) raiseTo = Math.max(L.minTo, Math.round(raiseTo * (1 + (rnd() * 2 - 1) * prof.sizeJitter)));
     // 스택 대비 커미트되면 올인
     if (raiseTo >= 0.65 * L.maxTo) raiseTo = L.maxTo;
     raiseTo = Math.min(raiseTo, L.maxTo);
@@ -298,13 +407,25 @@
     const adv = advise(game, p, opts);
     const prof = profileOf(p);
     const L = adv.L;
-    let pR = adv.pRaise, pC = adv.pCall;
-    if (prof.noise > 0 && rnd() < prof.noise) { pR = 1 / 3; pC = 1 / 3; }
-    const r = rnd();
+    const pR = adv.pRaise, pC = adv.pCall;
     let type, amount;
-    if (r < pR && L.canRaise) { type = 'raise'; amount = adv.raiseTo; }
-    else if (r < pR + pC || L.toCall === 0) { type = L.toCall > 0 ? 'call' : 'check'; }
-    else type = 'fold';
+    if (prof.noise > 0 && rnd() < prof.noise) {
+      // 엉뚱한 액션: 가능한 액션 중 무작위, 크기도 무작위
+      const choices = [L.toCall > 0 ? 'call' : 'check'];
+      if (L.toCall > 0) choices.push('fold');
+      if (L.canRaise) choices.push('raise');
+      type = choices[Math.floor(rnd() * choices.length)];
+      if (type === 'raise') {
+        const hi = Math.min(L.maxTo, Math.max(L.minTo, game.currentBet + game.pot()));
+        amount = Math.round(L.minTo + rnd() * (hi - L.minTo));
+      }
+      adv.noisy = true;
+    } else {
+      const r = rnd();
+      if (r < pR && L.canRaise) { type = 'raise'; amount = adv.raiseTo; }
+      else if (r < pR + pC || L.toCall === 0) { type = L.toCall > 0 ? 'call' : 'check'; }
+      else type = 'fold';
+    }
     if (type === 'raise') {
       amount = Math.max(L.minTo, Math.min(L.maxTo, amount));
       if (amount === L.maxTo) type = 'allin';
@@ -312,5 +433,5 @@
     return { type, amount, adv };
   }
 
-  H.Strategy = { PROFILES, advise, decide, estimateRange, opponentDists, boardTexture };
+  H.Strategy = { PROFILES, advise, decide, estimateRange, opponentDists, boardTexture, handRank, profileOf, profileFreq };
 })(typeof window !== 'undefined' ? window : globalThis);
