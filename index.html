@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>홀덤 트레이너</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">♠ 홀덤 트레이너</div>
+    <div class="info" id="topInfo"></div>
+    <div class="mode-switch" role="group" aria-label="모드">
+      <button data-mode="practice" id="modePractice">연습 모드</button>
+      <button data-mode="guide" id="modeGuide">가이드 모드</button>
+    </div>
+    <div class="top-actions">
+      <button id="btnRanges" title="프리플랍 GTO 차트">레인지 차트</button>
+      <button id="btnPause">일시정지</button>
+      <button id="btnSettings" class="primary">설정 / 새 게임</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="table-area">
+      <div class="table-wrap" id="tableWrap">
+        <div class="felt">
+          <div class="center">
+            <div class="street" id="streetLabel"></div>
+            <div class="board" id="board"></div>
+            <div class="pot" id="pot"></div>
+            <div class="banner hidden" id="banner"></div>
+          </div>
+        </div>
+        <div id="seats"></div>
+      </div>
+
+      <div class="action-bar" id="actionBar">
+        <div class="status" id="statusText"></div>
+        <div class="controls" id="controls">
+          <div class="btn-row">
+            <button class="act fold" id="btnFold">폴드 <kbd>F</kbd></button>
+            <button class="act call" id="btnCall">체크 <kbd>C</kbd></button>
+            <button class="act raise" id="btnRaise">레이즈 <kbd>R</kbd></button>
+            <button class="act allin" id="btnAllin">올인 <kbd>A</kbd></button>
+            <button class="act hint" id="btnHint">힌트 <kbd>H</kbd></button>
+          </div>
+          <div class="sizing">
+            <div class="presets" id="presets"></div>
+            <input type="range" id="raiseSlider" />
+            <input type="number" id="raiseInput" />
+          </div>
+        </div>
+        <div class="next-row hidden" id="nextRow">
+          <button class="act next" id="btnNext">다음 핸드 <kbd>Space</kbd></button>
+          <button class="act" id="btnRebuy">리바이</button>
+          <button class="act" id="btnSpectate">관전 계속</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <nav class="tabs" id="tabs">
+        <button data-tab="guide" class="active">가이드</button>
+        <button data-tab="log">로그</button>
+        <button data-tab="history">핸드 기록</button>
+        <button data-tab="stats">통계</button>
+      </nav>
+      <div class="tab-body" id="tab-guide"></div>
+      <div class="tab-body hidden" id="tab-log"><div id="log"></div></div>
+      <div class="tab-body hidden" id="tab-history"></div>
+      <div class="tab-body hidden" id="tab-stats"></div>
+    </aside>
+  </main>
+
+  <!-- 설정 -->
+  <dialog id="settingsDlg">
+    <form method="dialog" id="settingsForm">
+      <h2>게임 설정</h2>
+      <div class="grid2">
+        <fieldset>
+          <legend>테이블</legend>
+          <label>플레이어 수 <select name="numPlayers"></select></label>
+          <label>게임 방식
+            <select name="mode"><option value="cash">캐시 게임</option><option value="tournament">토너먼트 (블라인드 상승)</option></select>
+          </label>
+          <label>블라인드 상승 주기 (핸드) <input type="number" name="levelHands" min="1" /></label>
+          <label>스몰 블라인드 <input type="number" name="sb" min="1" /></label>
+          <label>빅 블라인드 <input type="number" name="bb" min="2" /></label>
+          <label>앤티 <input type="number" name="ante" min="0" /></label>
+          <label class="chk"><input type="checkbox" name="bbAnte" /> BB 앤티 (BB가 앤티를 한 번에 냄)</label>
+          <label>시작 딜러 버튼 <select name="buttonSeat"></select></label>
+          <label class="chk"><input type="checkbox" name="autoRebuy" /> 봇 자동 리바이 (캐시)</label>
+        </fieldset>
+        <fieldset>
+          <legend>진행 · 표시</legend>
+          <label>모드
+            <select name="uiMode"><option value="practice">연습 모드 (힌트는 H키로)</option><option value="guide">가이드 모드 (초보자: 항상 해설)</option></select>
+          </label>
+          <label>봇 생각 시간 (ms) <input type="number" name="botDelay" min="0" step="100" /></label>
+          <label>내 액션 제한 시간 (초, 0=없음) <input type="number" name="actionTimer" min="0" /></label>
+          <label class="chk"><input type="checkbox" name="autoNext" /> 다음 핸드 자동 진행</label>
+          <label>자동 진행 대기 (ms) <input type="number" name="nextDelay" min="500" step="100" /></label>
+          <label class="chk"><input type="checkbox" name="showBotCards" /> 봇 카드 공개 (학습용)</label>
+          <label class="chk"><input type="checkbox" name="unitBB" /> 금액을 BB 단위로 표시</label>
+          <label class="chk"><input type="checkbox" name="fourColor" /> 4색 덱</label>
+          <label>에쿼티 계산 정밀도 (시뮬 횟수) <input type="number" name="eqIters" min="100" max="5000" step="100" /></label>
+        </fieldset>
+      </div>
+      <fieldset>
+        <legend>좌석 (위→아래 = 시계방향 순서)</legend>
+        <div class="bulk">모든 좌석 칩 <input type="number" id="bulkStack" min="1" /> <button type="button" id="bulkApply">일괄 적용</button></div>
+        <table class="seat-table">
+          <thead><tr><th>#</th><th>나</th><th>이름</th><th>성향</th><th>시작 칩</th><th>순서</th></tr></thead>
+          <tbody id="seatRows"></tbody>
+        </table>
+      </fieldset>
+      <div class="dlg-actions">
+        <button type="button" id="btnResetDefaults">기본값</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>취소</button>
+        <button value="ok" class="primary" id="btnApply">적용하고 새 게임</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 레인지 차트 -->
+  <dialog id="rangeDlg">
+    <div class="range-head">
+      <h2>프리플랍 레인지 차트</h2>
+      <select id="rangeSelect"></select>
+      <button id="rangeClose">닫기</button>
+    </div>
+    <div class="range-body">
+      <div id="rangeGrid" class="range-grid"></div>
+      <div class="range-side">
+        <div id="rangeInfo"></div>
+        <div class="legend">
+          <span><i class="lg raise"></i>레이즈</span>
+          <span><i class="lg call"></i>콜</span>
+          <span><i class="lg fold"></i>폴드</span>
+        </div>
+        <p class="muted small">칸이 일부만 칠해진 핸드 = 혼합 전략(그 비율만큼 해당 액션). 대각선=페어, 오른쪽 위=수딧(s), 왼쪽 아래=오프수트(o).</p>
+        <p class="muted small">100BB 캐시 기준 솔버 차트를 근사한 값. 버튼까지 남은 인원으로 포지션을 판단해 2~10인 모두 적용.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="js/cards.js"></script>
+  <script src="js/evaluator.js"></script>
+  <script src="js/ranges.js"></script>
+  <script src="js/equity.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/strategy.js"></script>
+  <script src="js/guide.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
