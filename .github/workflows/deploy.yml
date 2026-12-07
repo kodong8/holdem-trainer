@@ -1,13 +1,14 @@
 name: Deploy to EC2
 
+# main    push → 테스트 → 운영 배포 (정적 파일, https://3-37-220-84.sslip.io)
+# develop push → 테스트 → 스테이징 배포 (Node 서버 재시작, https://dev.3-37-220-84.sslip.io)
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -16,12 +17,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
       - run: node tests/run-tests.js
+      - run: node --disable-warning=ExperimentalWarning tests/server-tests.js
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
     steps:
       - name: Pull latest main on EC2
         uses: appleboy/ssh-action@v1
@@ -34,4 +42,32 @@ jobs:
             cd /var/www/holdem-trainer
             git fetch --quiet origin main
             git reset --hard origin/main
+            git log --oneline -1
+
+  deploy-staging:
+    if: github.ref == 'refs/heads/develop'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - name: Pull develop, install, restart staging server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            cd /var/www/holdem-trainer-dev
+            git fetch --quiet origin develop
+            git reset --hard origin/develop
+            npm ci --omit=dev --no-audit --no-fund --silent
+            sudo systemctl restart holdem-server-dev
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS -m 2 http://127.0.0.1:3002/healthz >/dev/null; then ok=1; break; fi
+              sleep 1
+            done
+            [ "$ok" = 1 ] || { sudo journalctl -u holdem-server-dev -n 30 --no-pager -o cat; exit 1; }
             git log --oneline -1
