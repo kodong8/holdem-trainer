@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Q4_실적취합_v3 - 스프레드시트</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23217a4a'/%3E%3Cpath d='M3 4h10M3 8h10M3 12h10M6 2v12' stroke='%23fff' stroke-width='1.2'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/work.css" />
+</head>
+<body>
+  <div class="titlebar">
+    <span class="doc-icon"></span>
+    <span class="doc-name">Q4_실적취합_v3</span>
+    <span class="saved">· 저장됨</span>
+    <span class="spacer"></span>
+    <span class="menu-hint">공유</span>
+  </div>
+  <div class="menubar">
+    <span>파일</span><span class="on">홈</span><span>삽입</span><span>페이지 레이아웃</span><span>수식</span><span>데이터</span><span>검토</span><span>보기</span>
+    <span class="spacer"></span>
+    <a href="index.html" class="view-link" title="기본 보기">기본 보기</a>
+  </div>
+
+  <!-- 실제 화면 -->
+  <div id="real">
+    <div class="ribbon">
+      <div class="grp">
+        <div class="btns">
+          <button id="wFold" title="반려 (F)">✕ 반려</button>
+          <button id="wCall" title="승인/보류 (C)">✓ 승인</button>
+          <button id="wRaise" title="증액 (R)">▲ 증액</button>
+          <input id="wAmt" type="number" title="금액" />
+          <button id="wAllin" title="전액 (A)">전액</button>
+        </div>
+        <div class="grp-label">결재</div>
+      </div>
+      <div class="grp">
+        <div class="btns" id="wPresets"></div>
+        <div class="grp-label">금액 서식</div>
+      </div>
+      <div class="grp">
+        <div class="btns">
+          <button id="wMemo" title="검토 의견 (H)">💬 검토 의견</button>
+          <button id="wNext" title="다음 건 (Space)">다음 건 ▶</button>
+          <button id="wPause" title="일시정지">⏸</button>
+        </div>
+        <div class="grp-label">검토</div>
+      </div>
+    </div>
+
+    <div class="formula">
+      <span class="namebox" id="wCellRef">B2</span>
+      <span class="fx">fx</span>
+      <span class="ftext" id="wFormula"></span>
+    </div>
+
+    <div class="sheet-wrap">
+      <div class="sheet-scroll"><table class="sheet" id="wSheet"></table></div>
+      <aside class="memo hidden" id="wMemoPane"></aside>
+    </div>
+  </div>
+
+  <!-- 보스키: 가짜 실적표 -->
+  <div id="decoy" class="hidden">
+    <div class="ribbon decoy-ribbon">
+      <div class="grp"><div class="btns"><button>붙여넣기</button><button>잘라내기</button><button>복사</button></div><div class="grp-label">클립보드</div></div>
+      <div class="grp"><div class="btns"><button><b>가</b></button><button><i>가</i></button><button><u>가</u></button><button>테두리</button></div><div class="grp-label">글꼴</div></div>
+      <div class="grp"><div class="btns"><button>%</button><button>,</button><button>.0</button></div><div class="grp-label">표시 형식</div></div>
+      <div class="grp"><div class="btns"><button>Σ 자동 합계</button><button>정렬</button><button>필터</button></div><div class="grp-label">편집</div></div>
+    </div>
+    <div class="formula"><span class="namebox">D7</span><span class="fx">fx</span><span class="ftext">=SUM(D3:D6)</span></div>
+    <div class="sheet-wrap"><div class="sheet-scroll"><table class="sheet" id="decoySheet"></table></div></div>
+  </div>
+
+  <div class="sheet-tabs" id="wTabs">
+    <button data-t="sheet" class="on">현황</button>
+    <button data-t="log">변경이력</button>
+    <button data-t="sum">요약</button>
+    <button>+</button>
+  </div>
+  <div class="statusbar">
+    <span id="wStatus">준비</span>
+    <span class="spacer"></span>
+    <span id="wAgg"></span>
+    <span class="zoom">100%</span>
+  </div>
+
+  <script src="js/cards.js"></script>
+  <script src="js/evaluator.js"></script>
+  <script src="js/ranges.js"></script>
+  <script src="js/equity.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/strategy.js"></script>
+  <script src="js/guide.js"></script>
+  <script src="js/work.js"></script>
+</body>
+</html>

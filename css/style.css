@@ -237,3 +237,6 @@ fieldset input[type=number] { width: 120px; }
   .side { max-height: 40vh; border-left: 0; border-top: 1px solid var(--line); }
   body { overflow: auto; }
 }
+
+.btn-link { color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; text-decoration: none; }
+.btn-link:hover { border-color: var(--accent); }
