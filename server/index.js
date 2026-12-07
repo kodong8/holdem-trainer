@@ -28,6 +28,7 @@ const { Auth, publicUser } = require('./auth');
 const { Store } = require('./store');
 const { Hub } = require('./hub');
 const { createAdminApi } = require('./admin-api');
+const { securityHeaders } = require('./security-headers');
 const { RateLimiter, LIMITS, MAX_WS_PER_IP, MAX_WS_PER_USER } = require('./ratelimit');
 const { MAX_MSG_BYTES } = require('./protocol');
 
@@ -175,6 +176,7 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
       return sendJSON(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(null) });
     }
     if (route === 'POST /api/auth/password') {
+      if (!limiter.hit('pw:' + s.user.id, ...LIMITS.pwChangePerUser)) { limited('password', ip); return sendJSON(res, 429, { error: 'rate_limited' }); }
       const r = await auth.changePassword(s.user.id, body.current, body.next, ua);
       if (r.error) return sendJSON(res, r.error === 'invalid_credentials' ? 401 : 400, { error: r.error });
       return sendJSON(res, 200, { ok: true, csrf: r.csrf }, { 'Set-Cookie': sessionCookie(r.token, r.expiresAt) });
@@ -187,6 +189,7 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
   }
 
   const server = http.createServer((req, res) => {
+    for (const [k, v] of Object.entries(securityHeaders(req.headers.host, { hsts: cfg.cookieSecure }))) res.setHeader(k, v);
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/healthz') return sendJSON(res, 200, { ok: true });
     if (url.pathname === '/auth/check') {
@@ -211,6 +214,11 @@ function createServer(cfg = loadConfig(), { db, log = (...a) => console.log(new 
     }
     return sendJSON(res, 404, { error: 'not_found' });
   });
+
+  // 느린 요청으로 연결을 붙잡는 공격 완화 (운영은 Caddy 가 앞에서 한 번 더 막음)
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
 
   /* ───────── WebSocket ───────── */
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG_BYTES });

@@ -24,6 +24,7 @@ const LIMITS = {
   signupPerIp: [3, 24 * 3600_000],        // IP당 하루 가입 신청
   apiPerIp: [120, 60_000],                // IP당 분당 API 호출
   wsConnectPerIp: [30, 60_000],           // IP당 분당 WebSocket 연결 시도
+  pwChangePerUser: [5, 15 * 60_000],   // 비밀번호 변경 시도 (세션 탈취 시 현재 비밀번호 추측 방지)
   wsMsgPerConn: [20, 1_000],              // 연결당 초당 메시지
 };
 const MAX_WS_PER_IP = 10;                 // IP당 동시 WebSocket 연결

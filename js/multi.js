@@ -233,7 +233,7 @@
       if (type === 'bool') return `<label class="chk"><input type="checkbox" name="${k}" ${c[k] ? 'checked' : ''}> ${label}</label>`;
       if (type === 'mode') return `<label>${label} <select name="mode"><option value="cash" ${c.mode === 'cash' ? 'selected' : ''}>캐시 게임</option><option value="tournament" ${c.mode === 'tournament' ? 'selected' : ''}>토너먼트</option></select></label>`;
       if (type === 'select') return `<label>${label} <select name="numSeats">${Array.from({ length: 9 }, (_, i) => i + 2).map((n) => `<option value="${n}" ${n === c.numSeats ? 'selected' : ''}>${n}인</option>`).join('')}</select></label>`;
-      return `<label>${label} <input type="number" name="${k}" value="${c[k]}"></label>`;
+      return `<label>${label} <input type="number" name="${k}" value="${esc(c[k])}"></label>`;
     };
     return `<form id="wrForm" class="form-grid">
       <label>방 이름 <input name="name" maxlength="20" value="${esc(r.name)}"></label>
@@ -255,7 +255,7 @@
       html += `<tr data-i="${i}"><td>${i + 1}</td>
         <td>${human ? `<span class="muted">${esc(s.nickname)} 착석</span>` : `<select data-k="kind"><option value="open" ${s.kind === 'open' ? 'selected' : ''}>사람 자리 (비면 봇)</option><option value="bot" ${s.kind === 'bot' ? 'selected' : ''}>봇 전용</option></select>`}</td>
         <td><select data-k="botProfile">${profiles.map((p) => `<option value="${p.id}" ${(s.botProfile || 'gto') === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></td>
-        <td><input type="number" data-k="stack" placeholder="기본" value="${s.startStack ?? ''}"></td></tr>`;
+        <td><input type="number" data-k="stack" placeholder="기본" value="${esc(s.startStack ?? '')}"></td></tr>`;
     }
     return html;
   }

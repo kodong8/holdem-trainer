@@ -384,7 +384,7 @@
       if (p.lastAction && p.inHand) {
         const la = p.lastAction;
         const t = { fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', allin: '올인' }[la.type] || '';
-        tag = `<div class="tag ${la.type}">${t}${la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : ''}</div>`;
+        tag = `<div class="tag ${esc(la.type)}">${t}${la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : ''}</div>`;
       }
       const thinking = !game.handOver && game.toAct === p.id && !isMe(p) && !game.runoutPending ? '<div class="thinking">생각 중…</div>' : '';
       const hn = p.shown && p.handName ? `<div class="hand-name">${esc(p.handName)}</div>` : '';
@@ -394,7 +394,7 @@
       html += `<div class="${cls.join(' ')}" style="left:${x}%;top:${y}%">
         <div class="hole">${cards}</div>
         <div class="plate">${tag}
-          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${p.posLabel}</span>` : ''}${!p.isHuman ? `<span class="prof prof-${p.profile}" title="${esc((St.PROFILES[p.profile] || St.PROFILES.gto).desc)}">${(St.PROFILES[p.profile] || St.PROFILES.gto).short}</span>` : ''}${badge}</div>
+          <div class="name">${esc(p.name)}${p.posLabel && p.inHand ? `<span class="pos">${esc(p.posLabel)}</span>` : ''}${!p.isHuman ? `<span class="prof prof-${esc(p.profile)}" title="${esc((St.PROFILES[p.profile] || St.PROFILES.gto).desc)}">${(St.PROFILES[p.profile] || St.PROFILES.gto).short}</span>` : ''}${badge}</div>
           <div class="stack">${p.out ? (p.place ? p.place + '위' : 'OUT') : fmt(p.stack)}${game.handOver && p.inHand && p.net ? ` <span class="${p.net > 0 ? 'pos-net' : 'neg-net'}">${p.net > 0 ? '+' : ''}${fmt(p.net)}</span>` : ''}</div>
           ${hn}${thinking}${timer}
         </div></div>`;

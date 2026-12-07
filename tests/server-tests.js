@@ -270,8 +270,10 @@ async function main() {
     await waitFor(() => room.game.players[2].out, 5000);
     ok(room.game.players[2].out && room.game.players[2].place > 0 && room.game.players[2].stack === 0, `B 탈락 (${room.game.players[2].place}위), 칩 몰수`);
     hub.disconnect(cc);
-    await waitFor(() => room.game.players[3].out, 5000);
-    ok(room.game.players[3].out, 'C 끊김 → 대기 후 탈락 [status=' + room.status + ' reason=' + room.pauseReason + ' over=' + room.game.gameOver + ' hand=' + room.game.handNo + ' outs=' + room.game.players.map((p) => p.out ? 1 : 0).join('') + ' seat3=' + JSON.stringify({ k: room.seats[3].kind, p: room.seats[3].pending, a: room.seats[3].awaySince }) + ']');
+    // 대기 중 C 가 우연히 토너먼트를 이겨 게임이 끝날 수도 있음 (나머지가 모두 탈락) → 그 경우도 정상
+    const cDone = () => room.game.players[3].out || (room.game.gameOver && room.game.players[3].place === 1);
+    await waitFor(cDone, 5000);
+    ok(cDone(), 'C 끊김 → 대기 후 탈락 (또는 C 우승으로 종료) [status=' + room.status + ' over=' + room.game.gameOver + ' outs=' + room.game.players.map((p) => p.out ? 1 : 0).join('') + ']');
     room.close('test');
   }
 
@@ -304,6 +306,7 @@ async function main() {
   await clientTests();
   await adminTests();
   await cliTests();
+  await securityTests();
 }
 
 let extraSeq = 0;
@@ -618,6 +621,80 @@ async function cliTests() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/* 5단계 보안 마감: 헤더·CSP, 정적 코드 검사, 원격 상태 정리, 남용 방지 */
+async function securityTests() {
+  console.log('▶ 보안 마감');
+  const fs = require('node:fs'), path = require('node:path');
+  const ROOT = path.join(__dirname, '..');
+  const { createServer } = require('../server/index');
+  const ORIGIN = 'http://test.local';
+  const app = createServer({ dev: true, port: 0, host: '127.0.0.1', dbFile: ':memory:', allowedOrigins: [ORIGIN], cookieSecure: false, trustProxy: false, serveStatic: true }, { log: () => {} });
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // 보안 헤더: 정적 파일·API·오류 응답 모두
+    for (const p of ['/index.html', '/api/auth/me', '/nope', '/healthz']) {
+      const r = await fetch(base + p);
+      const h = r.headers;
+      const c = h.get('content-security-policy') || '';
+      ok(/script-src 'self'(;|$)/.test(c) && !/script-src[^;]*unsafe/.test(c) && /frame-ancestors 'none'/.test(c) && /object-src 'none'/.test(c)
+        && h.get('x-frame-options') === 'DENY' && h.get('x-content-type-options') === 'nosniff' && h.get('referrer-policy') === 'no-referrer', '보안 헤더·CSP: ' + p);
+      ok(!h.get('strict-transport-security'), 'HTTP 개발 서버에는 HSTS 없음: ' + p);
+    }
+    let r = await fetch(base + '/', { headers: { Host: 'evil"; script-src *' } }).catch(() => null);
+    ok(!r || !/evil/.test(r.headers.get('content-security-policy') || ''), '잘못된 Host 는 CSP 에 넣지 않음');
+    const { securityHeaders } = require('../server/security-headers');
+    ok(/max-age=31536000/.test(securityHeaders('a.example', { hsts: true })['Strict-Transport-Security']), '운영(HTTPS)은 HSTS');
+    ok(app.server.headersTimeout === 10_000 && app.server.requestTimeout === 15_000, '느린 요청 타임아웃');
+
+    // 비밀번호 변경 시도 제한 (세션 탈취 후 현재 비밀번호 추측)
+    const adm = await app.auth.createAdmin({ loginId: 'secboss', password: 'sec-boss-password', nickname: '보안관리자' });
+    const post = (p, body, headers = {}) => fetch(base + p, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json', Origin: ORIGIN }, headers), body: JSON.stringify(body) });
+    r = await post('/api/auth/login', { loginId: 'secboss', password: 'sec-boss-password' });
+    const ck = (r.headers.get('set-cookie') || '').split(';')[0], csrf = (await r.json()).csrf;
+    const codes = [];
+    for (let i = 0; i < 7; i++) codes.push((await post('/api/auth/password', { current: 'wrong-guess-' + i, next: 'new-password-123' }, { Cookie: ck, 'X-CSRF-Token': csrf })).status);
+    ok(codes.slice(0, 5).every((c) => c === 401) && codes.slice(5).every((c) => c === 429), '비밀번호 변경 5회 후 429: ' + codes.join(','));
+
+    // XSS 입력은 서버가 거부 (닉네임·방 이름)
+    ok((await app.auth.signup({ loginId: 'xssuser', password: 'xss-password-1', nickname: '<img src=x>' }, '1.1.1.1')).error === 'invalid_nickname', '태그 닉네임 거부');
+    ok(['<script>', 'a"b', "a'b", 'a&b', 'a`b'].every((n) => normalizeName(n).error === 'invalid_name'), '태그·따옴표 방 이름 거부');
+  } finally {
+    await app.close();
+  }
+
+  // 정적 검사: 인라인 스크립트·이벤트 속성·eval 없음 (CSP script-src 'self' 유지 조건)
+  const htmls = fs.readdirSync(ROOT).filter((f) => f.endsWith('.html'));
+  for (const f of htmls) {
+    const t = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    const inline = [...t.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter((m) => !/\bsrc=/.test(m[1]) || m[2].trim());
+    ok(!inline.length && !/\son[a-z]+\s*=/i.test(t) && !/javascript:/i.test(t) && !/https?:\/\/(?!www\.w3\.org)/.test(t), `${f}: 인라인 스크립트·이벤트 속성·외부 리소스 없음`);
+  }
+  const jsFiles = fs.readdirSync(path.join(ROOT, 'js')).filter((f) => f.endsWith('.js'));
+  for (const f of jsFiles) {
+    const t = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+    ok(!/\beval\s*\(|new Function\s*\(|setTimeout\(\s*['"`]|setInterval\(\s*['"`]|document\.write/.test(t), `js/${f}: eval·문자열 타이머·document.write 없음`);
+    ok(!/<[a-z][^>`]*\son[a-z]+=/i.test(t), `js/${f}: HTML 문자열에 이벤트 속성 없음`);
+  }
+
+  // 원격 상태 정리: 서버가 이상한 값을 보내도 클래스·속성으로 새지 않음
+  require('../js/source-remote.js');
+  const src = new globalThis.Holdem.RemoteSource({ transport: { send: () => true, close() {} } });
+  const evil = '"><img src=x onerror=alert(1)>';
+  src.receive({ t: 'state', state: {
+    serverTime: Date.now(), room: { id: 'r', status: 'playing', config: {} }, seats: [], members: [], me: { userId: 1, seatNo: 0, ownSeat: 0, isHost: false }, turn: null,
+    game: { handNo: '1<b>', street: evil, board: [0, 99, 'x'], handOver: false, players: [
+      { name: 'a'.repeat(50), posLabel: evil, profile: evil, stack: evil, cards: [1, 2], lastAction: { type: evil, to: evil }, handName: 5 },
+      { name: '봇', posLabel: 'BTN/SB', profile: 'lag', stack: 100, cards: [], nCards: 2 },
+    ], actions: [{ type: evil, street: evil, pid: evil }], result: null },
+  }, events: [] });
+  const g = src.game, p0 = g.players[0];
+  ok(p0.posLabel === '' && p0.profile === 'gto' && p0.lastAction.type === 'check' && p0.stack === 0 && p0.name.length === 20 && p0.handName === '', '원격 상태: 위험 값 정리');
+  ok(g.players[1].posLabel === 'BTN/SB' && g.players[1].profile === 'lag' && g.street === 'idle' && g.handNo === 0, '원격 상태: 정상 값 유지');
+  ok(JSON.stringify(g.board) === '[0]' && g.actions[0].type === 'check' && g.actions[0].pid === 0, '원격 상태: 카드·액션 정리');
+  src.stop();
 }
 
 main().then(() => {

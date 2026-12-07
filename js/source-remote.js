@@ -16,6 +16,50 @@
   'use strict';
   const H = root.Holdem;
 
+  /* ───── 서버 상태 정리 (심층 방어) ─────
+   * 서버는 이미 검증된 값만 보내지만, 화면 코드가 클래스 이름·속성에 쓰는 값은 여기서 한 번 더
+   * 형식·허용 목록으로 걸러 낸다. 알 수 없는 값은 안전한 기본값으로 바꾼다.
+   */
+  const NUM = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+  const STR = (x, max = 40) => (typeof x === 'string' ? x.slice(0, max) : '');
+  const ENUM = (x, list, d) => (list.includes(x) ? x : d);
+  const CARDS = (a) => (Array.isArray(a) ? a.filter((c) => Number.isInteger(c) && c >= 0 && c < 52).slice(0, 7) : []);
+  const POS_RE = /^[A-Z0-9+\/]{1,7}$/;   // BTN, UTG+2, BTN/SB …
+  const ACT_TYPES = ['post', 'fold', 'check', 'call', 'bet', 'raise', 'allin'];
+  const STREETS = ['idle', 'preflop', 'flop', 'turn', 'river', 'showdown'];
+  const P_NUM = ['id', 'stack', 'bet', 'total', 'won', 'net', 'buyIn', 'rebuys', 'startStack', 'nCards'];
+  const P_BOOL = ['isHuman', 'folded', 'allIn', 'inHand', 'out', 'shown', 'needsRebuy', 'hasActed', 'canRaise'];
+  const G_NUM = ['handNo', 'button', 'sb', 'bb', 'ante', 'level', 'currentBet', 'minRaise', 'raiseCount'];
+  const G_BOOL = ['handOver', 'runoutPending', 'gameOver'];
+
+  function cleanGame(g) {
+    if (!g || typeof g !== 'object') return null;
+    const profiles = H.Strategy && H.Strategy.PROFILES ? Object.keys(H.Strategy.PROFILES) : ['gto'];
+    for (const k of G_NUM) g[k] = NUM(g[k]);
+    for (const k of G_BOOL) g[k] = !!g[k];
+    g.street = ENUM(g.street, STREETS, 'idle');
+    g.board = CARDS(g.board);
+    if (g.toAct != null) g.toAct = NUM(g.toAct);
+    g.players = Array.isArray(g.players) ? g.players.slice(0, 10) : [];
+    g.players.forEach((p, i) => {
+      for (const k of P_NUM) p[k] = NUM(p[k]);
+      for (const k of P_BOOL) p[k] = !!p[k];
+      p.id = i;
+      p.name = STR(p.name, 20);
+      p.posLabel = POS_RE.test(p.posLabel || '') ? p.posLabel : '';
+      p.profile = ENUM(p.profile, profiles, 'gto');
+      p.cards = CARDS(p.cards);
+      p.best5 = p.best5 ? CARDS(p.best5) : null;
+      p.handName = STR(p.handName);
+      p.place = p.place == null ? null : NUM(p.place);
+      if (p.lastAction) p.lastAction = { type: ENUM(p.lastAction.type, ACT_TYPES, 'check'), to: NUM(p.lastAction.to), amount: NUM(p.lastAction.amount) };
+    });
+    g.actions = Array.isArray(g.actions) ? g.actions : [];
+    for (const a of g.actions) { a.type = ENUM(a.type, ACT_TYPES, 'check'); a.street = ENUM(a.street, STREETS, 'preflop'); a.pid = NUM(a.pid); }
+    if (g.result) for (const pt of g.result.pots || []) { pt.amount = NUM(pt.amount); pt.handName = STR(pt.handName); pt.winners = (pt.winners || []).map(NUM); }
+    return g;
+  }
+
   class RemoteSource {
     /* transport: { send(obj) → bool, close() }. 브라우저에서는 RemoteSource.connect() 사용 */
     constructor({ roomId = null, transport = null } = {}) {
@@ -105,7 +149,7 @@
       this.state = st;
       this.clockOffset = st.serverTime - Date.now();
       if (st.game) {
-        Object.assign(g, st.game);
+        Object.assign(g, cleanGame(st.game));
         g.history = this.history;
         g.listeners = [];
       } else if (g.handNo) {
