@@ -8,10 +8,10 @@
  *   on(fn)          fn(ev, game) — 아래 이벤트 수신
  *   start()         첫 핸드 시작
  *   next()          다음 핸드 시작 (리바이가 필요하면 멈춤, autoRebuyHuman 이면 자동 리바이)
- *   act(type, amt)  사람 액션 (내 차례가 아니거나 일시정지면 무시, false 반환)
+ *   act(type, amt[, meta])  사람 액션 (내 차례가 아니거나 일시정지면 무시, false 반환). meta.cm(차트 일치)은 원격 소스만 사용
  *   rebuy(), sitOut()  사람 리바이 / 관전 후 다음 핸드
  *   setPaused(bool), paused
- *   me(), isMyTurn(), timer ({ left, total } | null)
+ *   me(), isMyTurn(), timer ({ seat, left, total } | null)
  *   stop()          예약된 진행을 모두 무효화 (새 게임 시작 전에 호출)
  *
  * 이벤트
@@ -106,7 +106,7 @@
       this.emit({ type: 'turn', player: p });
       const total = +this.opts.actionTimer;
       if (!(total > 0) || this.stopped || id !== this.turnId) return;
-      this.timer = { left: total, total };
+      this.timer = { seat: p.id, left: total, total };
       this.timerInt = setInterval(() => {
         this.timer.left--;
         this.emit({ type: 'tick', left: this.timer.left, total });

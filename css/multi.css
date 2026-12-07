@@ -1,0 +1,82 @@
+/* 같이 하기(멀티) · 로그인 화면 */
+
+/* 혼자 / 같이 전환 */
+.play-switch { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.play-switch a { padding: 5px 12px; color: var(--muted); text-decoration: none; font-size: 13px; }
+.play-switch a.on { background: var(--panel2); color: var(--text); font-weight: 600; }
+.play-switch a:hover { color: var(--text); }
+
+/* 모드별로만 보이는 요소 */
+body:not(.multi) .multi-only { display: none !important; }
+body.multi .game-only { display: none !important; }
+
+/* 방 바 */
+.room-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; }
+.room-bar .room-name { font-weight: 700; }
+.conn-bad { color: var(--gold); }
+
+/* 테이블 위 오버레이 (로비 · 대기실) */
+.table-area { position: relative; }
+.room-overlay { position: absolute; inset: 56px 12px 12px; z-index: 20; overflow: auto; background: rgba(15, 20, 25, .94); border-radius: 14px; padding: 16px; }
+.room-overlay .panel { max-width: 980px; margin: 0 auto; }
+.room-overlay h2 { margin: 0 0 6px; font-size: 20px; }
+.room-overlay h3 { margin: 14px 0 8px; font-size: 14px; color: var(--accent); }
+.room-overlay h4 { margin: 12px 0 6px; font-size: 13px; color: var(--muted); grid-column: 1 / -1; }
+.lobby-grid, .wr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.lobby-grid section, .wr-grid section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; align-items: end; }
+.form-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.form-grid label.chk { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+.form-grid input, .form-grid select { width: 100%; }
+.form-grid .pair { display: flex; gap: 6px; }
+.form-grid > button, .form-grid > .form-row, .form-grid > table, .form-grid > p { grid-column: 1 / -1; }
+.form-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.form-row input { flex: 1; min-width: 160px; }
+.room-list { list-style: none; margin: 0; padding: 0; }
+.room-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.room-list li button { margin-left: auto; }
+.wr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.wr-head h2 { margin: 0; }
+.wr-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.wr-table td, .wr-table th { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+.wr-table th { color: var(--muted); font-weight: 400; font-size: 12px; }
+.wr-table td:last-child { text-align: right; }
+.wr-table select, .wr-table input { width: 100%; }
+.wr-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+button.big { padding: 10px 22px; font-size: 15px; }
+.result { background: var(--panel2); border: 1px solid var(--gold); border-radius: 10px; padding: 8px 12px; }
+.dirty-note { color: var(--gold); }
+
+/* 태그 */
+.me-tag, .away-tag, .human-tag { display: inline-block; font-size: 10px; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: middle; line-height: 16px; }
+.me-tag { background: #1f6feb; color: #fff; }
+.human-tag { background: #2f4a3a; color: #9be3b4; }
+.away-tag { background: #5a4a1a; color: var(--gold); }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+button.x { padding: 0 6px; line-height: 16px; border-radius: 999px; font-size: 12px; }
+
+/* 알림 */
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; z-index: 100; background: var(--panel2); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 16px; transition: .25s; max-width: 90vw; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.bad { border-color: var(--raise); }
+
+/* 로그인 화면 */
+body.auth-page { overflow: auto; align-items: center; justify-content: center; }
+.auth-box { width: min(400px, 92vw); margin: 40px auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+.auth-box .brand { font-size: 20px; font-weight: 700; text-align: center; margin-bottom: 16px; }
+.auth-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.auth-tabs button { flex: 1; }
+.auth-tabs button.on { background: var(--panel2); border-color: var(--accent); }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.auth-form input { padding: 8px 10px; }
+.auth-form button.primary { padding: 10px; margin-top: 4px; }
+.auth-form .note { margin: 0; color: var(--gold); font-size: 13px; }
+.auth-msg { min-height: 20px; margin: 12px 0 0; color: var(--raise); font-size: 13px; }
+.auth-msg.ok { color: var(--call); }
+
+@media (max-width: 800px) {
+  .lobby-grid, .wr-grid, .form-grid { grid-template-columns: 1fr; }
+  .room-overlay { inset: 50px 4px 4px; padding: 10px; }
+  .play-switch a { padding: 4px 8px; font-size: 12px; }
+}

@@ -1,6 +1,6 @@
 # DB 스키마 — 온라인 멀티플레이 서버
 
-> 상태: **설계 완료, 미구현** (기획서 v3 기준, 2026-12-07). 구현되면 이 문서와 `server/migrations/`가 항상 일치해야 한다.
+> 상태: **구현됨** — `server/migrations/001_init.sql` (2026-12-07). 이 문서와 `server/migrations/`는 항상 일치해야 한다.
 > 엔진: SQLite 3 (Node 24 내장 `node:sqlite`). 파일 하나: 운영 `/var/lib/holdem/holdem.db`, 스테이징 `/var/lib/holdem-dev/holdem.db`.
 
 ## 목차
@@ -126,7 +126,8 @@ erDiagram
   "botDelay": 800,                // ms
   "autoNext": true, "nextDelay": 2500,
   "replaceAfterSec": 120,         // 캐시: 끊긴 사람을 봇으로 대체하기까지
-  "eliminateAfterSec": 120        // 토너먼트: 끊긴 사람을 탈락시키기까지
+  "eliminateAfterSec": 120,       // 토너먼트: 끊긴 사람을 탈락시키기까지
+  "seatStacks": null              // 좌석별 시작 칩 [좌석0, 좌석1, …] (null = 모두 startStack). 대기실 좌석 구성으로만 변경
 }
 ```
 
@@ -339,3 +340,4 @@ PRAGMA foreign_keys = ON;
 | 날짜 | 마이그레이션 | 내용 |
 |---|---|---|
 | 2026-12-07 | (설계) | 초안: users, sessions, rooms, room_seats, hands, hand_players, hand_actions, audit_log |
+| 2026-12-07 | 001 | 초기 스키마 구현. 방 설정 JSON에 `seatStacks`(좌석별 시작 칩) 추가 — 마이그레이션 불필요 (§6-2) |

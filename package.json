@@ -1,0 +1,15 @@
+{
+  "name": "holdem-trainer-server",
+  "private": true,
+  "description": "Holdem trainer — online multiplayer server (static client is served separately)",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "HOLDEM_DEV=1 node server/index.js",
+    "test": "node tests/run-tests.js && node tests/server-tests.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

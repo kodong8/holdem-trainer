@@ -1,6 +1,7 @@
 /* 업무 모드 UI — 같은 엔진/봇/가이드를 스프레드시트 모양으로 표시
  * 단축키: F 반려(폴드) · C 승인(콜/체크) · R 증액(레이즈) · A 전액(올인) · H 검토 의견(힌트) · Space 다음 건
  *        ` 또는 Esc → 가짜 실적표로 즉시 전환 (게임 일시정지), 다시 누르면 복귀
+ * work.html?room=ID → 같이 하기 방을 이 화면으로 플레이 (보스키는 화면만 바꾸고 게임은 멈추지 않음)
  */
 (function () {
   'use strict';
@@ -8,7 +9,9 @@
   const St = H.Strategy, Rg = H.Ranges, Ev = H.Evaluator;
   const { RANKS } = H.Cards;
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ROOM = new URLSearchParams(location.search).get('room');
+  const multi = !!(ROOM && /^[A-Za-z0-9_-]{22}$/.test(ROOM) && H.RemoteSource);
   const STORE = 'holdemTrainer.settings.v1';
   const NAMES = ['나', '민준', '서연', '도윤', '지우', '하준', '서윤', '시우', '하은', '지호'];
 
@@ -24,7 +27,7 @@
   }
   const S = loadSettings();
 
-  let src = null, game = null;                       // 진행 소스(H.LocalSource)와 그 엔진 상태
+  let src = null, game = null;                       // 진행 소스(H.LocalSource / H.RemoteSource)와 그 엔진 상태
   let paused = false, panic = false, hiddenPause = false;  // 일시정지 사유 3가지 → 합쳐서 소스에 전달
   let adv = null, memoOpen = S.uiMode === 'guide', memoInfo = null;
   let view = 'sheet';
@@ -32,14 +35,16 @@
   const stats = { hands: 0, net: 0, pre: 0, preMatch: 0 };
   let countedHand = 0;
 
-  const human = () => game.players.find((p) => p.isHuman);
+  const human = () => (src ? src.me() : null);       // 멀티: 관전 중이면 null
+  const isMe = (p) => { const me = human(); return !!me && me.id === p.id; };
   const fmt = (x) => Math.round(x).toLocaleString();
   const myTurn = () => !!(src && src.isMyTurn());
   const code = (c) => RANKS[c >> 2] + 'shdc'[c & 3];          // 예: As, Td — 품목 코드처럼 보이게
   const STAGE = { preflop: '1차 검토', flop: '2차 검토', turn: '3차 검토', river: '최종 검토', showdown: '마감' };
   const ACT = { fold: '반려', check: '보류', call: '승인', bet: '증액', raise: '증액', allin: '전액' };
 
-  const syncPause = () => src.setPaused(paused || panic || hiddenPause);
+  // 멀티에서는 내 화면 사정으로 모두의 게임을 멈추지 않는다
+  const syncPause = () => { if (!multi) src.setPaused(paused || panic || hiddenPause); };
   function log(text, cls) { logs.push({ text, cls }); if (logs.length > 800) logs.shift(); if (view === 'log') renderBody(); }
 
   /* ───── 게임 진행 ───── */
@@ -61,10 +66,21 @@
     src.on(onEvent);
     src.start();
   }
-  function startNext() { src.next(); }
+  // 멀티: 같이 하기 방에 연결 (?room=ID)
+  function connectRoom() {
+    src = H.RemoteSource.connect(ROOM);
+    game = src.game;
+    src.on(onEvent);
+    src.on((ev) => {
+      if (ev.type === 'serverError' && ev.ref !== 'act') $('wStatus').textContent = '오류: ' + H.Net.errorText(ev.code);
+      if (ev.type === 'kicked' || ev.type === 'roomClosed' || ev.type === 'roomLeft') location.href = 'index.html?multi=1';
+      if (ev.type === 'conn' && ev.status !== 'open') $('wStatus').textContent = '네트워크 연결 중…';
+    });
+  }
+  function startNext() { if (!multi || src.isHost()) src.next(); }
   function onHandOver() {
     const me = human();
-    if (me.inHand && countedHand !== game.handNo) { countedHand = game.handNo; stats.hands++; stats.net += me.net; }
+    if (me && me.inHand && countedHand !== game.handNo) { countedHand = game.handNo; stats.hands++; stats.net += me.net; }
     render();
   }
   function onTurn(p) {
@@ -130,6 +146,7 @@
     }
     if (view === 'sum') {
       const me = human();
+      if (!me) { box.innerHTML = sheetTable(['항목', '값'], [[{ v: '관전 중' }, { v: '' }]], 20); return; }
       const rows = [
         ['처리 건수', stats.hands], ['누적 손익', (stats.net >= 0 ? '+' : '') + fmt(stats.net)],
         ['손익 (BB)', (stats.net / game.bb).toFixed(1)], ['기준표 일치율', stats.pre ? Math.round((stats.preMatch / stats.pre) * 100) + '%' : '-'],
@@ -148,11 +165,11 @@
     rows._hdr = 1;
     const meta = [];
     for (const p of game.players) {
-      const faceUp = p.isHuman || p.shown || (S.showBotCards && p.inHand);
-      const cards = !p.inHand ? '' : p.folded && !p.isHuman ? '-' : faceUp ? p.cards.map(code).join(' ') : '****';
+      const faceUp = p.cards.length && (isMe(p) || p.shown || (S.showBotCards && !multi && p.inHand));
+      const cards = !p.inHand ? '' : p.folded && !isMe(p) ? '-' : faceUp ? p.cards.map(code).join(' ') : '****';
       let note = '';
       if (p.out) note = '종료';
-      else if (!game.handOver && game.toAct === p.id && !game.runoutPending) note = p.isHuman ? '◀ 결재 대기' : '처리중…';
+      else if (!game.handOver && game.toAct === p.id && !game.runoutPending) note = isMe(p) ? '◀ 결재 대기' : '처리중…';
       else if (game.handOver && p.inHand && p.net) note = (p.net > 0 ? '+' : '') + fmt(p.net);
       if (p.id === game.button) note = (note ? note + ' · ' : '') + '기준';
       if (showdown && p.shown) note += ` (${p.handName})`;
@@ -160,9 +177,9 @@
       rows.push([
         { v: p.name }, { v: (p.inHand ? p.posLabel : '') + (!p.isHuman && p.profile && p.profile !== 'gto' ? ` · ${St.PROFILES[p.profile].short}` : '') }, { v: fmt(p.stack), cls: 'num' }, { v: p.bet ? fmt(p.bet) : '', cls: 'num' },
         { v: la && p.inHand ? (la.type === 'allin' ? '전액' : ACT[la.type]) + (la.type === 'bet' || la.type === 'raise' ? ' ' + fmt(la.to) : '') : '' },
-        { v: cards, cls: 'code' + (p.isHuman ? ' hl' : '') }, { v: note, cls: game.handOver && p.net > 0 ? 'pos' : game.handOver && p.net < 0 ? 'neg' : '' },
+        { v: cards, cls: 'code' + (isMe(p) ? ' hl' : '') }, { v: note, cls: game.handOver && p.net > 0 ? 'pos' : game.handOver && p.net < 0 ? 'neg' : '' },
       ]);
-      meta.push(p.isHuman ? 'me' : winners.has(p.id) ? 'win' : !game.handOver && game.toAct === p.id ? 'cur' : p.inHand && p.folded ? 'fold' : '');
+      meta.push(isMe(p) ? 'me' : winners.has(p.id) ? 'win' : !game.handOver && game.toAct === p.id ? 'cur' : p.inHand && p.folded ? 'fold' : '');
     }
     rows.push([{}, {}, {}, {}, {}, {}, {}]);
     const board = game.board.map(code).join(' ');
@@ -202,11 +219,12 @@
   }
 
   function renderRibbon() {
-    const mine = myTurn() && !paused;
+    const mine = myTurn() && (multi || !paused);
     const over = game.handOver;
     const me = human();
     for (const id of ['wFold', 'wCall', 'wRaise', 'wAllin', 'wAmt']) $(id).disabled = !mine;
-    $('wNext').disabled = !over || game.gameOver;
+    $('wNext').disabled = !over || game.gameOver || (multi && !(src.isHost() && src.state && src.state.room.status === 'playing'));
+    $('wPause').classList.toggle('hidden', multi);
     let formula = '';
     if (mine) {
       const L = game.legal(me);
@@ -227,10 +245,11 @@
       else { const p = game.players[game.toAct]; formula = p ? `=처리중("${p.name}")` : ''; }
     }
     $('wFormula').textContent = formula;
-    $('wCellRef').textContent = 'F' + (3 + me.id);
+    $('wCellRef').textContent = me ? 'F' + (3 + me.id) : 'A1';
     $('wPause').textContent = paused ? '▶' : '⏸';
-    $('wStatus').textContent = paused ? '일시정지' : mine ? '입력' : over ? '준비' : '계산 중…';
-    $('wAgg').textContent = `평균: ${fmt(game.bb)}  개수: ${game.players.filter((p) => p.inHand).length}  합계: ${fmt(me.stack)}`;
+    const waiting = multi && src.state && src.state.room.status === 'waiting';
+    $('wStatus').textContent = waiting ? '대기 (방장이 시작하면 진행)' : (multi ? src.paused : paused) ? '일시정지' : mine ? '입력' : over ? '준비' : '계산 중…';
+    $('wAgg').textContent = `평균: ${fmt(game.bb)}  개수: ${game.players.filter((p) => p.inHand).length}  합계: ${me ? fmt(me.stack) : '-'}`;
   }
 
   function renderMemo() {
@@ -305,7 +324,7 @@
     const k = e.key.toLowerCase();
     if ((k === ' ' || k === 'n') && game.handOver) { e.preventDefault(); startNext(); return; }
     if (!myTurn()) return;
-    const L = game.legal(human());
+    const L = game.legal(human());   // myTurn() 이면 human() 은 항상 있음
     if (k === 'f' && L.toCall) humanAct('fold');
     else if (k === 'c' || k === 'x') humanAct(L.toCall ? 'call' : 'check');
     else if (k === 'r' && L.canRaise) humanAct('raise', +$('wAmt').value);
@@ -319,5 +338,6 @@
   });
 
   buildDecoy();
-  newGame();
+  if (multi) connectRoom();
+  else newGame();
 })();
